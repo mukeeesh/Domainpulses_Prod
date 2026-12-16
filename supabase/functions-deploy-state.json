@@ -1,0 +1,37 @@
+{
+  "projectId": "73020778",
+  "functions": {
+    "ai-chat": {
+      "hasChanged": false,
+      "hash": "05aa113024b451150328a5783b0ec1d23c3ddf8d64ef9cba7552ed9a6cce57e5"
+    },
+    "brand-watch": {
+      "hasChanged": false,
+      "hash": "625073c3d9e3883776440fd1454276788ee2d5eec26db0d948d0e4a898fc9fde"
+    },
+    "check-domains": {
+      "hasChanged": false,
+      "hash": "0c34b14c9f8ef1918d70f6c917e3eace214c554c7facb018dc36a4738c99e928"
+    },
+    "cve-scan": {
+      "hasChanged": false,
+      "hash": "46a9881fde14f7f544658b5db52247e8dd831bfd5dd29c92d403f031c08c97f8"
+    },
+    "domain-lookup": {
+      "hasChanged": false,
+      "hash": "bb5b05a858d87d552a488acb2c508ae2a8150629c43031d01b84d9e4b1de8f38"
+    },
+    "email-test": {
+      "hasChanged": false,
+      "hash": "4c8ba7f965142bff697bb485fe0c81a13e9911f1e97685a9f0346e7fe1effac2"
+    },
+    "notify": {
+      "hasChanged": false,
+      "hash": "d919464b932893a2db023128b371f6c0bccb4e1985329e77d8f8f76f355b2b41"
+    },
+    "auth-signup": {
+      "hasChanged": false,
+      "hash": "a0982c5f686e7442d10a1566847af999c2c6230b16c2afe87c5223b71e579c36"
+    }
+  }
+}

@@ -1,0 +1,47 @@
+[functions.check-domains]
+verify_jwt = false
+entrypoint = "./functions/check-domains/index.ts"
+
+[functions.domain-lookup]
+verify_jwt = false
+entrypoint = "./functions/domain-lookup/index.ts"
+
+[functions.cve-scan]
+verify_jwt = false
+entrypoint = "./functions/cve-scan/index.ts"
+
+[functions.brand-watch]
+verify_jwt = false
+entrypoint = "./functions/brand-watch/index.ts"
+
+[functions.email-test]
+verify_jwt = false
+entrypoint = "./functions/email-test/index.ts"
+
+[functions.notify]
+verify_jwt = false
+entrypoint = "./functions/notify/index.ts"
+
+[functions.ai-chat]
+verify_jwt = false
+entrypoint = "./functions/ai-chat/index.ts"
+
+[functions.auth-signup]
+verify_jwt = false
+entrypoint = "./functions/auth-signup/index.ts"
+
+[functions.admin-apivoid-config]
+verify_jwt = false
+entrypoint = "./functions/admin-apivoid-config/index.ts"
+
+[functions.admin-screenshot-config]
+verify_jwt = false
+entrypoint = "./functions/admin-screenshot-config/index.ts"
+
+[functions.retry-email-alert]
+verify_jwt = false
+entrypoint = "./functions/retry-email-alert/index.ts"
+
+[functions.resend-webhook]
+verify_jwt = false
+entrypoint = "./functions/resend-webhook/index.ts"

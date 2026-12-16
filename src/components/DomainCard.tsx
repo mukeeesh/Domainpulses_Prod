@@ -1,0 +1,1056 @@
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { MoreVertical, Clock, Zap, ShieldCheck, ExternalLink, Building2, Calendar, ShieldAlert, ChevronDown, ChevronUp, Loader2, RefreshCw, ShieldOff, X, Tag, AlertTriangle, Camera, Eye, Wifi, WifiOff } from 'lucide-react';
+import type { Domain, DomainIntel } from '@/lib/supabase';
+import { captureIncidentScreenshotNow, fetchDomainIntel, getIncidentScreenshotSignedUrl, lookupDomainIntel } from '@/lib/api';
+import { formatRelativeTime, formatResponseTime, formatTimestampShort } from '@/lib/format';
+import { deriveSslDisplayState } from '@/lib/sslDisplay';
+import { deriveDomainMonitorPresentation, getHttpStatusBadgeStyle } from '@/lib/domainStatus';
+import { useApp } from '@/lib/theme';
+import { ReputationBadgeBadge, ReputationReportModal } from './ReputationBadge';
+import { FullScreenScreenshotModal } from './FullScreenScreenshotModal';
+import { deriveReputationBadge } from '@/lib/reputation';
+
+interface DomainCardProps {
+  domain: Domain;
+  onClick: () => void;
+  onToggle: (id: string, enabled: boolean) => void;
+  onRefresh?: (domain: Domain) => Promise<void>;
+  onIntelUpdated?: (domainId: string, intel: DomainIntel) => void;
+  selected?: boolean;
+  onCheck?: (id: string, checked: boolean) => void;
+}
+
+export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdated, selected = false, onCheck }: DomainCardProps) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [showParkedModal, setShowParkedModal] = useState(false);
+  const [showRepModal, setShowRepModal] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [intel, setIntel] = useState<DomainIntel | null>(null);
+  const [intelLoading, setIntelLoading] = useState(false);
+  const [intelError, setIntelError] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [recoveryShotUrl, setRecoveryShotUrl] = useState<string | null>(null);
+  const [outageShotUrl, setOutageShotUrl] = useState<string | null>(null);
+  const [fallbackShotUrl, setFallbackShotUrl] = useState<string | null>(null);
+  const [previewShot, setPreviewShot] = useState<{
+    url: string;
+    label: string;
+    timestamp: string | null;
+    incidentRef: string | null;
+  } | null>(null);
+  const [fullScreenShot, setFullScreenShot] = useState<{
+    url: string;
+    label: string;
+    timestamp: string | null;
+  } | null>(null);
+  const [activeShotTab, setActiveShotTab] = useState<'recovery' | 'outage' | 'auto'>('auto');
+  const [retryingShot, setRetryingShot] = useState<'recovery' | 'outage' | null>(null);
+  const [retryShotError, setRetryShotError] = useState<string | null>(null);
+  const autoLoadedRef = useRef(false);
+  const domainRef = useRef(domain);
+  domainRef.current = domain;
+  const { timeZone } = useApp();
+  const sslState = deriveSslDisplayState(domain, intel, {
+    loading: intelLoading || refreshing,
+    error: intelError,
+    timeZone,
+  });
+
+  useEffect(() => {
+    let active = true;
+    setIntelError(null);
+    (async () => {
+      const target = domainRef.current;
+      try {
+        const data = await fetchDomainIntel(target.id);
+        if (!active) return;
+        setIntel(data);
+
+        // Auto-load intelligence for newly added domains (<60s) or legacy cached rows
+        // missing SSL / parked-check data or still holding retired APIVoid v1 404 errors.
+        const createdMs = new Date(target.created_at).getTime();
+        const isNewlyAdded = !Number.isNaN(createdMs) && Date.now() - createdMs < 60_000;
+        const isStaleLegacyIntel = Boolean(
+          data && (
+            !data.ssl_info ||
+            !data.parked_check ||
+            /APIVoid error 404/i.test(data.parked_check?.error ?? '')
+          ),
+        );
+        if (((!data && isNewlyAdded) || isStaleLegacyIntel) && !autoLoadedRef.current) {
+          setIntelLoading(true);
+          try {
+            const fresh = await lookupDomainIntel(target, { force: isStaleLegacyIntel });
+            autoLoadedRef.current = true;
+            if (active) {
+              setIntel(fresh);
+              onIntelUpdated?.(target.id, fresh);
+            }
+          } catch (err) {
+            if (active) setIntelError(err instanceof Error ? err.message : 'Intelligence scan failed');
+          } finally {
+            if (active) setIntelLoading(false);
+          }
+        }
+      } catch {
+        /* card shows Load domain info fallback */
+      }
+    })();
+    return () => { active = false; };
+  }, [domain.id, domain.reputation_badge, domain.parked_checked_at, onIntelUpdated]);
+
+  useEffect(() => {
+    let active = true;
+    const recPath = domain.recovery_screenshot_path?.trim() || null;
+    const outPath = domain.outage_screenshot_path?.trim() || null;
+    const latestPath = domain.latest_screenshot_path?.trim() || null;
+
+    (async () => {
+      try {
+        const [recUrl, outUrl] = await Promise.all([
+          recPath ? getIncidentScreenshotSignedUrl(recPath) : Promise.resolve(null),
+          outPath ? getIncidentScreenshotSignedUrl(outPath) : Promise.resolve(null),
+        ]);
+        const fbUrl = !recPath && !outPath && latestPath
+          ? await getIncidentScreenshotSignedUrl(latestPath)
+          : null;
+        if (active) {
+          setRecoveryShotUrl(recUrl);
+          setOutageShotUrl(outUrl);
+          setFallbackShotUrl(fbUrl);
+        }
+      } catch {
+        if (active) {
+          setRecoveryShotUrl(null);
+          setOutageShotUrl(null);
+          setFallbackShotUrl(null);
+        }
+      }
+    })();
+    return () => { active = false; };
+  }, [domain.id, domain.recovery_screenshot_path, domain.outage_screenshot_path, domain.latest_screenshot_path]);
+
+  const handleRetryScreenshot = async (e: React.MouseEvent, target: 'recovery' | 'outage') => {
+    e.stopPropagation();
+    if (retryingShot) return;
+    setRetryingShot(target);
+    setRetryShotError(null);
+    try {
+      const res = await captureIncidentScreenshotNow({ domainId: domain.id, target });
+      if (res.screenshot_path) {
+        const signed = await getIncidentScreenshotSignedUrl(res.screenshot_path);
+        if (target === 'recovery') setRecoveryShotUrl(signed);
+        else setOutageShotUrl(signed);
+      }
+      if (onRefresh) {
+        await onRefresh(domain);
+      }
+    } catch (err) {
+      setRetryShotError(err instanceof Error ? err.message : 'Screenshot retry failed');
+    } finally {
+      setRetryingShot(null);
+    }
+  };
+
+  const executeIntelLookup = async (force = true) => {
+    setIntelLoading(true);
+    setIntelError(null);
+    try {
+      const data = await lookupDomainIntel(domain, { force });
+      autoLoadedRef.current = true;
+      setIntel(data);
+      onIntelUpdated?.(domain.id, data);
+    } catch (err) {
+      setIntelError(err instanceof Error ? err.message : 'Intelligence scan failed');
+    } finally {
+      setIntelLoading(false);
+    }
+  };
+
+  const runIntelLookup = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    await executeIntelLookup(true);
+  };
+
+  const repBadge = deriveReputationBadge(intel, domain.reputation_badge, intelLoading || refreshing);
+
+  const handleRefresh = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!onRefresh) return;
+    setRefreshing(true);
+    try {
+      await onRefresh(domain);
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const parkedInfo = intel?.parked_check;
+  const parkedReasonText = parkedInfo?.reason ?? domain.parked_reason;
+  const showForSale =
+    parkedInfo?.is_for_sale === true ||
+    /for sale|marketplace|dan\.com|afternic|sedo|hugedomains/i.test(parkedReasonText ?? '');
+  // A flagged parked/for-sale domain stays flagged even if the page answers HTTP 200 —
+  // parking servers happily serve HTTP 200 for "this domain is for sale" pages.
+  const showParked = parkedInfo?.is_parked === true || (domain.is_parked === true && parkedInfo?.is_parked !== false);
+
+  const monitor = deriveDomainMonitorPresentation(domain, { showParked, showForSale });
+
+  const whois = intel?.whois;
+  const rep = intel?.reputation;
+  const isMalicious = rep && rep.malicious > 0;
+
+  return (
+    <div
+      onClick={onClick}
+      className={`group relative cursor-pointer overflow-hidden rounded-2xl border bg-slate-900/50 p-5 backdrop-blur-sm transition-all hover:bg-slate-900/80 ${
+        selected ? 'border-primary-500 ring-1 ring-primary-500/40' : 'border-slate-800 hover:border-slate-700'
+      }`}
+    >
+      {onCheck && (
+        <div className="absolute left-3 top-3 z-10" onClick={(e) => e.stopPropagation()}>
+          <input
+            type="checkbox"
+            checked={selected}
+            onChange={(e) => onCheck(domain.id, e.target.checked)}
+            onClick={(e) => e.stopPropagation()}
+            className="h-4 w-4 cursor-pointer rounded border-slate-600 bg-slate-800 accent-primary-600"
+            aria-label={`Select ${domain.name}`}
+          />
+        </div>
+      )}
+      <div className="flex items-start justify-between gap-2">
+        <div className={`flex min-w-0 flex-1 items-start gap-2.5 ${onCheck ? 'pl-6' : ''}`}>
+          <div className="relative mt-1.5 shrink-0">
+            <div className={`h-3 w-3 rounded-full ${monitor.dot} ${monitor.isOffline ? 'animate-pulse-ring' : ''}`} />
+            {monitor.isHealthy && (
+              <div className={`absolute inset-0 h-3 w-3 rounded-full ${monitor.dot} opacity-40 blur-sm`} />
+            )}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <h3 className="break-words font-semibold leading-snug text-white" title={domain.name}>{domain.name}</h3>
+              {(repBadge === 'CLEAN' || repBadge === 'MALICIOUS' || repBadge === 'SUSPICIOUS') && (
+                <ReputationBadgeBadge
+                  badge={repBadge}
+                  size="sm"
+                  onClick={() => setShowRepModal(true)}
+                />
+              )}
+              {showParked && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setShowParkedModal(true);
+                  }}
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-warning-500/15 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-warning-700 dark:text-warning-400 ring-1 ring-warning-500/30 transition-transform hover:scale-105"
+                  title="Parked domain — click for details"
+                >
+                  <ShieldOff className="h-3 w-3 shrink-0" />
+                  <span>Parked</span>
+                </button>
+              )}
+              {showForSale && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setShowParkedModal(true);
+                  }}
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-indigo-700 dark:text-indigo-300 ring-1 ring-indigo-500/30 transition-transform hover:scale-105"
+                  title="Domain is listed for sale — click for details"
+                >
+                  <Tag className="h-3 w-3 shrink-0" />
+                  <span>On Sale</span>
+                </button>
+              )}
+            </div>
+            <div className="mt-0.5 flex flex-wrap items-center gap-1 text-xs text-slate-500">
+              <span className={monitor.text}>{monitor.label}</span>
+              {monitor.httpLabel && (
+                <span className={`font-semibold ${getHttpStatusBadgeStyle(domain.last_status_code).textClass}`}>
+                  · {monitor.httpLabel}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="relative flex shrink-0 items-center gap-1">
+          {onRefresh && (
+            <button
+              onClick={handleRefresh}
+              disabled={refreshing}
+              title="Refresh this domain's checks and intelligence"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-800 hover:text-slate-300 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
+            </button>
+          )}
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              setMenuOpen((v) => !v);
+            }}
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-800 hover:text-slate-300"
+          >
+            <MoreVertical className="h-4 w-4" />
+          </button>
+          {menuOpen && (
+            <>
+              <div className="fixed inset-0 z-10" onClick={(e) => { e.stopPropagation(); setMenuOpen(false); }} />
+              <div className="absolute right-0 top-9 z-20 w-40 rounded-lg border border-slate-700 bg-slate-900 py-1 shadow-xl">
+                <a
+                  href={domain.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                  className="flex items-center gap-2 px-3 py-2 text-sm text-slate-300 hover:bg-slate-800"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" /> Visit site
+                </a>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggle(domain.id, !domain.enabled);
+                    setMenuOpen(false);
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-sm text-slate-300 hover:bg-slate-800"
+                >
+                  {domain.enabled ? 'Pause monitoring' : 'Resume monitoring'}
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+
+      {!domain.enabled && (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-md bg-slate-500/10 px-2 py-0.5 text-xs font-medium text-slate-400">
+            Paused
+          </div>
+        </div>
+      )}
+
+      <div className="mt-4 grid grid-cols-3 gap-3">
+        <div className="rounded-lg bg-slate-950/40 p-3">
+          <div className="flex items-center gap-1 text-xs text-slate-500">
+            <Zap className="h-3 w-3" />
+            <span>Response</span>
+          </div>
+          <p className="mt-1 text-sm font-medium text-white tabular-nums">
+            {formatResponseTime(domain.last_response_time_ms)}
+          </p>
+        </div>
+        <div className="rounded-lg bg-slate-950/40 p-3">
+          <div className="flex items-center gap-1 text-xs text-slate-500">
+            <Clock className="h-3 w-3" />
+            <span>Last check</span>
+          </div>
+          <p className="mt-1 text-sm font-medium text-white">
+            {formatRelativeTime(domain.last_checked_at)}
+          </p>
+        </div>
+        <div className="rounded-lg bg-slate-950/40 p-3">
+          <div className="flex items-center gap-1 text-xs text-slate-500">
+            {sslState.kind === 'active' ? (
+              <ShieldCheck className="h-3.5 w-3.5 text-accent-400" />
+            ) : sslState.kind === 'expiring_soon' ? (
+              <ShieldAlert className="h-3.5 w-3.5 text-amber-400" />
+            ) : sslState.kind === 'expired' || sslState.kind === 'no_ssl' ? (
+              <ShieldOff className="h-3.5 w-3.5 text-error-400" />
+            ) : sslState.kind === 'failed' ? (
+              <AlertTriangle className="h-3.5 w-3.5 text-error-400" />
+            ) : (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-400" />
+            )}
+            <span>SSL</span>
+          </div>
+          <div className="mt-1">
+            <span
+              className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-[11px] font-semibold leading-tight ${
+                sslState.kind === 'active'
+                  ? 'bg-accent-500/15 text-accent-600 dark:text-accent-400'
+                  : sslState.kind === 'expiring_soon'
+                  ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                  : sslState.kind === 'expired' || sslState.kind === 'no_ssl' || sslState.kind === 'failed'
+                  ? 'bg-error-500/15 text-error-600 dark:text-error-400'
+                  : 'bg-slate-500/15 text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              {sslState.badge}
+            </span>
+            {(sslState.kind === 'active' || sslState.kind === 'expiring_soon') && sslState.subtext && (
+              <div className="mt-1 text-[11px] leading-snug">
+                <span
+                  className={`truncate tabular-nums font-medium ${
+                    sslState.kind === 'active'
+                      ? 'text-accent-500 dark:text-accent-400'
+                      : 'text-amber-500 dark:text-amber-300'
+                  }`}
+                >
+                  {sslState.subtext}
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Compact Network/HTTP Layer + Screenshot Quick Triggers */}
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800/70 bg-slate-950/50 px-3 py-2 text-[11px]">
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`inline-flex items-center gap-1 font-semibold ${
+              monitor.transportAvailability === 'REACHABLE'
+                ? 'text-accent-400'
+                : monitor.transportAvailability === 'UNREACHABLE'
+                ? 'text-error-400'
+                : 'text-slate-400'
+            }`}
+            title="Independent Transport Availability (REACHABLE / UNREACHABLE / UNKNOWN)"
+          >
+            {monitor.transportAvailability === 'UNREACHABLE' ? <WifiOff className="h-3 w-3" /> : <Wifi className="h-3 w-3" />}
+            {monitor.transportAvailability}
+          </span>
+          <span className="text-slate-600">·</span>
+          <span className={`font-semibold ${monitor.text}`} title={monitor.diagnosticNote ?? undefined}>
+            {monitor.httpClassification}
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {recoveryShotUrl && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setPreviewShot({
+                  url: recoveryShotUrl,
+                  label: 'ONLINE Recovery Screenshot',
+                  timestamp: domain.recovery_screenshot_at ?? domain.latest_screenshot_at ?? null,
+                  incidentRef: domain.recovery_incident_ref ?? null,
+                });
+              }}
+              className="inline-flex items-center gap-1 rounded bg-accent-500/15 px-2 py-0.5 font-semibold text-accent-300 hover:bg-accent-500/25"
+              title="View ONLINE Recovery Screenshot"
+            >
+              <Camera className="h-3 w-3" />
+              Recovery Shot
+            </button>
+          )}
+          {outageShotUrl && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setPreviewShot({
+                  url: outageShotUrl,
+                  label: 'OFFLINE Incident Screenshot',
+                  timestamp: domain.outage_screenshot_at ?? null,
+                  incidentRef: domain.outage_incident_ref ?? null,
+                });
+              }}
+              className="inline-flex items-center gap-1 rounded bg-error-500/15 px-2 py-0.5 font-semibold text-error-300 hover:bg-error-500/25"
+              title="View preserved OFFLINE Incident Screenshot"
+            >
+              <Camera className="h-3 w-3" />
+              Outage Shot
+            </button>
+          )}
+          {!recoveryShotUrl && !outageShotUrl && fallbackShotUrl && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setPreviewShot({
+                  url: fallbackShotUrl,
+                  label: domain.latest_screenshot_event === 'recovered'
+                    ? 'ONLINE Recovery Screenshot'
+                    : domain.latest_screenshot_event === 'offline'
+                    ? 'OFFLINE Incident Screenshot'
+                    : 'Website Snapshot',
+                  timestamp: domain.latest_screenshot_at ?? null,
+                  incidentRef: null,
+                });
+              }}
+              className="inline-flex items-center gap-1 rounded bg-primary-500/15 px-2 py-0.5 font-semibold text-primary-300 hover:bg-primary-500/25"
+            >
+              <Camera className="h-3 w-3" />
+              Screenshot
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Toggle Tab Bar when both screenshots exist */}
+      {recoveryShotUrl && outageShotUrl && (
+        <div
+          className="mt-2.5 flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-950 p-1 text-[11px]"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            onClick={() => setActiveShotTab('recovery')}
+            className={`flex-1 rounded-md px-2 py-1 font-semibold transition-colors ${
+              (activeShotTab === 'recovery' || activeShotTab === 'auto')
+                ? 'bg-accent-500/20 text-accent-300'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            ONLINE Recovery Screenshot
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveShotTab('outage')}
+            className={`flex-1 rounded-md px-2 py-1 font-semibold transition-colors ${
+              activeShotTab === 'outage'
+                ? 'bg-error-500/20 text-error-300'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            OFFLINE Screenshot
+          </button>
+        </div>
+      )}
+
+      {/* ONLINE Recovery Screenshot (Active view) */}
+      {recoveryShotUrl && (activeShotTab === 'recovery' || activeShotTab === 'auto' || !outageShotUrl) && (
+        <div
+          onClick={(e) => {
+            e.stopPropagation();
+            setPreviewShot({
+              url: recoveryShotUrl,
+              label: 'ONLINE Recovery Screenshot',
+              timestamp: domain.recovery_screenshot_at ?? domain.latest_screenshot_at ?? null,
+              incidentRef: domain.recovery_incident_ref ?? null,
+            });
+          }}
+          className="mt-2.5 group/shot relative overflow-hidden rounded-xl border border-accent-500/30 bg-slate-950/60"
+        >
+          <img
+            src={recoveryShotUrl}
+            alt={`ONLINE Recovery Screenshot for ${domain.name}`}
+            className="h-28 w-full object-cover object-top transition-transform duration-300 group-hover/shot:scale-[1.02]"
+          />
+          <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-gradient-to-t from-slate-950/95 via-slate-950/75 to-transparent px-2.5 py-1.5 text-[10px] text-slate-200">
+            <div className="min-w-0">
+              <span className="block truncate font-semibold uppercase tracking-wide text-accent-300">
+                ONLINE Recovery Screenshot
+              </span>
+              {domain.recovery_screenshot_at && (
+                <span className="block truncate font-mono text-[9px] text-slate-400">
+                  {formatTimestampShort(domain.recovery_screenshot_at, timeZone)}
+                  {domain.recovery_incident_ref ? ` · ${domain.recovery_incident_ref}` : ''}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setFullScreenShot({
+                    url: recoveryShotUrl,
+                    label: 'ONLINE Recovery Screenshot',
+                    timestamp: domain.recovery_screenshot_at ?? domain.latest_screenshot_at ?? null,
+                  });
+                }}
+                className="inline-flex items-center gap-1 rounded bg-slate-800/90 px-1.5 py-0.5 text-[10px] font-semibold text-slate-200 hover:bg-slate-700"
+              >
+                View Full Screen
+              </button>
+              <span className="inline-flex items-center gap-1 text-primary-300">
+                <Eye className="h-3 w-3" />
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Preserved OFFLINE Screenshot (Active view when switched or standalone) */}
+      {outageShotUrl && (activeShotTab === 'outage' || !recoveryShotUrl) && (
+        <div
+          onClick={(e) => {
+            e.stopPropagation();
+            setPreviewShot({
+              url: outageShotUrl,
+              label: 'OFFLINE Incident Screenshot',
+              timestamp: domain.outage_screenshot_at ?? null,
+              incidentRef: domain.outage_incident_ref ?? null,
+            });
+          }}
+          className="mt-2.5 group/shot relative overflow-hidden rounded-xl border border-error-500/30 bg-slate-950/60"
+        >
+          <img
+            src={outageShotUrl}
+            alt={`OFFLINE Screenshot for ${domain.name}`}
+            className="h-28 w-full object-cover object-top transition-transform duration-300 group-hover/shot:scale-[1.02]"
+          />
+          <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-gradient-to-t from-slate-950/95 via-slate-950/75 to-transparent px-2.5 py-1.5 text-[10px] text-slate-200">
+            <div className="min-w-0">
+              <span className="block truncate font-semibold uppercase tracking-wide text-error-300">
+                OFFLINE Screenshot
+              </span>
+              {domain.outage_screenshot_at && (
+                <span className="block truncate font-mono text-[9px] text-slate-400">
+                  {formatTimestampShort(domain.outage_screenshot_at, timeZone)}
+                  {domain.outage_incident_ref ? ` · ${domain.outage_incident_ref}` : ''}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setFullScreenShot({
+                    url: outageShotUrl,
+                    label: 'OFFLINE Incident Screenshot',
+                    timestamp: domain.outage_screenshot_at ?? null,
+                  });
+                }}
+                className="inline-flex items-center gap-1 rounded bg-slate-800/90 px-1.5 py-0.5 text-[10px] font-semibold text-slate-200 hover:bg-slate-700"
+              >
+                View Full Screen
+              </button>
+              <span className="inline-flex items-center gap-1 text-primary-300">
+                <Eye className="h-3 w-3" />
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Compact WHOIS + reputation strip */}
+      <div className="mt-3 border-t border-slate-800/50 pt-3">
+        {!intel && !intelLoading && !intelError && (
+          <button
+            type="button"
+            onClick={runIntelLookup}
+            className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-slate-800/50 py-2 text-xs font-medium text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-200"
+          >
+            <Building2 className="h-3.5 w-3.5" />
+            Load domain info
+          </button>
+        )}
+        {intelError && !intelLoading && (
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-error-500/20 bg-error-500/10 px-3 py-2 text-xs text-error-400">
+            <span className="truncate" title={intelError}>Intel scan failed: {intelError}</span>
+            <button type="button" onClick={runIntelLookup} className="shrink-0 font-semibold hover:underline">Retry</button>
+          </div>
+        )}
+        {intelLoading && (
+          <div className="flex items-center justify-center gap-1.5 py-2 text-xs text-slate-500">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            Gathering intelligence...
+          </div>
+        )}
+        {intel && !intelLoading && (
+          <>
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <div className="flex items-center gap-1.5 text-slate-400">
+                <Building2 className="h-3 w-3 shrink-0 text-slate-500" />
+                <span className="truncate" title={whois?.registrar ?? undefined}>
+                  {whois?.registrar ?? 'Unknown registrar'}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 text-slate-400">
+                <Calendar className="h-3 w-3 shrink-0 text-slate-500" />
+                <span>
+                  {whois?.registration_date
+                    ? `Reg: ${formatTimestampShort(whois.registration_date, timeZone)}`
+                    : 'Reg date unknown'}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 text-slate-400">
+                <Calendar className="h-3 w-3 shrink-0 text-slate-500" />
+                <span>
+                  {whois?.expiry_date
+                    ? `Exp: ${formatTimestampShort(whois.expiry_date, timeZone)}`
+                    : 'Expiry unknown'}
+                </span>
+              </div>
+              {rep && (
+                <div className={`flex items-center gap-1.5 font-medium ${
+                  rep.error || rep.total_engines <= 0
+                    ? 'text-slate-400'
+                    : isMalicious
+                    ? 'text-error-400'
+                    : rep.suspicious > 0 || (rep.reputation !== null && rep.reputation < 0)
+                    ? 'text-warning-400'
+                    : 'text-accent-400'
+                }`}>
+                  <ShieldAlert className="h-3 w-3 shrink-0" />
+                  <span className="truncate">
+                    {rep.error || rep.total_engines <= 0
+                      ? 'Reputation N/A'
+                      : isMalicious
+                      ? `${rep.malicious} flag${rep.malicious === 1 ? '' : 's'}`
+                      : `Rep: ${rep.reputation ?? '—'}`}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <button
+              onClick={(e) => { e.stopPropagation(); setExpanded((v) => !v); }}
+              className="mt-2 flex w-full items-center justify-center gap-1 text-xs font-medium text-slate-500 transition-colors hover:text-slate-300"
+            >
+              {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+              {expanded ? 'Hide details' : 'Show full intelligence'}
+            </button>
+
+            {expanded && (
+              <div className="mt-3 space-y-2 rounded-lg bg-slate-950/40 p-3">
+                {/* SSL/TLS detailed quick view */}
+                <div>
+                  <div className="text-xs font-semibold text-slate-400 mb-1">SSL / TLS Certificate</div>
+                  {sslState.kind === 'no_ssl' ? (
+                    <div className="flex items-center gap-1.5 rounded-md border border-error-500/25 bg-error-500/10 px-2.5 py-1.5 text-xs text-error-300">
+                      <ShieldOff className="h-3.5 w-3.5 shrink-0" />
+                      <span>NOT ISSUED — Certificate confirmed absent.</span>
+                    </div>
+                  ) : sslState.kind === 'failed' ? (
+                    <div className="flex items-center justify-between gap-2 rounded-md border border-error-500/25 bg-error-500/10 px-2.5 py-1.5 text-xs text-error-300">
+                      <span className="truncate">CHECK FAILED — {sslState.errorDetail ?? 'SSL inspection failed.'}</span>
+                      <button type="button" onClick={runIntelLookup} className="shrink-0 font-semibold text-primary-400 hover:underline">
+                        Retry
+                      </button>
+                    </div>
+                  ) : intel.ssl_info?.found ? (
+                    <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+                      <span className="text-slate-500">Verification</span>
+                      <span className="text-slate-200 font-medium text-right">{intel.ssl_info.status}</span>
+                      {(intel.ssl_info.issuer?.organization || intel.ssl_info.issuer?.common_name) && (
+                        <>
+                          <span className="text-slate-500">Issuer</span>
+                          <span className="text-slate-300 truncate text-right">{intel.ssl_info.issuer.organization || intel.ssl_info.issuer.common_name}</span>
+                        </>
+                      )}
+                      {intel.ssl_info.valid_from && (
+                        <>
+                          <span className="text-slate-500">Valid From</span>
+                          <span className="text-slate-300 font-mono text-right">{formatTimestampShort(intel.ssl_info.valid_from, timeZone)}</span>
+                        </>
+                      )}
+                      {intel.ssl_info.valid_to && (
+                        <>
+                          <span className="text-slate-500">Expires</span>
+                          <span className="text-slate-300 font-mono text-right">{formatTimestampShort(intel.ssl_info.valid_to, timeZone)}</span>
+                        </>
+                      )}
+                      {sslState.daysLeft !== null && (
+                        <>
+                          <span className="text-slate-500">Remaining</span>
+                          <span className="text-slate-300 tabular-nums text-right">{sslState.daysLeft} day{sslState.daysLeft === 1 ? '' : 's'}</span>
+                        </>
+                      )}
+                      {(intel.ssl_info.subject?.common_name || intel.ssl_info.alternative_names?.[0]) && (
+                        <>
+                          <span className="text-slate-500">Hostname</span>
+                          <span className="text-slate-300 font-mono truncate text-right">
+                            {intel.ssl_info.subject?.common_name || intel.ssl_info.alternative_names?.[0]}
+                          </span>
+                        </>
+                      )}
+                      {(intel.ssl_info.key_algorithm || intel.ssl_info.signature_type) && (
+                        <>
+                          <span className="text-slate-500">Crypto / TLS</span>
+                          <span className="text-slate-300 truncate text-right">
+                            {[intel.ssl_info.key_algorithm, intel.ssl_info.key_size ? `${intel.ssl_info.key_size}b` : null, intel.ssl_info.signature_type].filter(Boolean).join(' · ')}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="text-xs text-slate-500">{sslState.badge} — {sslState.subtext}</div>
+                  )}
+                </div>
+                {/* DNS quick view */}
+                {intel.dns_records && (
+                  <div>
+                    <div className="text-xs font-semibold text-slate-400 mb-1">DNS A Records</div>
+                    {intel.dns_records.A.length > 0 ? (
+                      intel.dns_records.A.map((ip, i) => (
+                        <div key={i} className="font-mono text-xs text-slate-300">{ip}</div>
+                      ))
+                    ) : <div className="text-xs text-slate-600">None</div>}
+                  </div>
+                )}
+                {/* Network whois quick view */}
+                {intel.network_whois && (
+                  <div>
+                    <div className="text-xs font-semibold text-slate-400 mb-1">Network</div>
+                    <div className="text-xs text-slate-300">
+                      {intel.network_whois.organization ?? 'Unknown org'}
+                      {intel.network_whois.country && ` · ${intel.network_whois.country}`}
+                      {intel.network_whois.asn && ` · AS${intel.network_whois.asn.replace(/^AS/i, '')}`}
+                    </div>
+                  </div>
+                )}
+                {/* Port scan quick view */}
+                {intel.service_scan && intel.service_scan.length > 0 && (
+                  <div>
+                    <div className="text-xs font-semibold text-slate-400 mb-1">Open Ports</div>
+                    <div className="flex flex-wrap gap-1">
+                      {intel.service_scan.map((p, i) => (
+                        <span key={i} className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-xs text-slate-300">
+                          {p.port}/{p.service}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {/* Reputation quick view */}
+                {rep && !rep.error && rep.total_engines > 0 && (
+                  <div>
+                    <div className="text-xs font-semibold text-slate-400 mb-1">VirusTotal</div>
+                    <div className="flex gap-2 text-xs">
+                      <span className="text-error-400">{rep.malicious} malicious</span>
+                      <span className="text-accent-400">{rep.harmless} harmless</span>
+                      <span className="text-slate-500">/ {rep.total_engines} engines</span>
+                    </div>
+                  </div>
+                )}
+                {/* Site preview quick view */}
+                {intel.site_preview && intel.site_preview.title && (
+                  <div>
+                    <div className="text-xs font-semibold text-slate-400 mb-1">Site Title</div>
+                    <div className="text-xs text-slate-300 truncate">{intel.site_preview.title}</div>
+                  </div>
+                )}
+                {/* Intel updated timestamp */}
+                <div>
+                  <div className="text-xs font-semibold text-slate-400 mb-1">Intel Updated</div>
+                  <div className="font-mono text-xs text-slate-500">{formatTimestampShort(intel.updated_at, timeZone)} {timeZone.id}</div>
+                </div>
+                {/* Last check timestamp */}
+                {domain.last_checked_at && (
+                  <div>
+                    <div className="text-xs font-semibold text-slate-400 mb-1">Last Checked</div>
+                    <div className="font-mono text-xs text-slate-500">{formatTimestampShort(domain.last_checked_at, timeZone)} {timeZone.id}</div>
+                  </div>
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      {showRepModal && (
+        <ReputationReportModal
+          domain={domain}
+          intel={intel}
+          badge={repBadge}
+          scanning={intelLoading || refreshing}
+          scanError={intelError}
+          onRescan={() => executeIntelLookup(true)}
+          onClose={() => setShowRepModal(false)}
+        />
+      )}
+
+      {previewShot && createPortal(
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
+          onClick={(e) => {
+            e.stopPropagation();
+            setPreviewShot(null);
+          }}
+        >
+          <div
+            className="w-full max-w-3xl overflow-hidden rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
+              <div>
+                <h4 className="text-sm font-semibold text-white">
+                  {domain.name} — {previewShot.label}
+                </h4>
+                <p className="text-[11px] text-slate-400">
+                  {previewShot.timestamp
+                    ? `Captured ${formatTimestampShort(previewShot.timestamp, timeZone)} ${timeZone.id}`
+                    : 'Captured timestamp unavailable'}
+                  {previewShot.incidentRef ? ` · ${previewShot.incidentRef}` : ''}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const current = previewShot;
+                    setPreviewShot(null);
+                    setFullScreenShot({
+                      url: current.url,
+                      label: current.label,
+                      timestamp: current.timestamp,
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-semibold text-slate-200 hover:bg-slate-700 hover:text-white"
+                >
+                  View Full Screen
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewShot(null)}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <div className="max-h-[75vh] overflow-auto bg-slate-950 p-4">
+              <img
+                src={previewShot.url}
+                alt={`${previewShot.label} for ${domain.name}`}
+                className="w-full rounded-xl border border-slate-800"
+              />
+            </div>
+          </div>
+        </div>,
+        document.body,
+      )}
+
+      {showParkedModal && createPortal(
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          onClick={(e) => {
+            e.stopPropagation();
+            setShowParkedModal(false);
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between">
+              <div className="flex items-center gap-3">
+                <div className={`flex h-10 w-10 items-center justify-center rounded-xl ring-1 ${
+                  showForSale
+                    ? 'bg-indigo-500/15 ring-indigo-500/30'
+                    : 'bg-warning-500/15 ring-warning-500/30'
+                }`}>
+                  {showForSale ? <Tag className="h-5 w-5 text-indigo-400" /> : <ShieldOff className="h-5 w-5 text-warning-400" />}
+                </div>
+                <div>
+                  <h3 className="text-lg font-semibold text-white">
+                    {showParked && showForSale
+                      ? 'Parked & On Sale'
+                      : showForSale
+                      ? 'Domain On Sale'
+                      : 'Parked Domain'}
+                  </h3>
+                  <p className="font-mono text-sm text-slate-400">{domain.name}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowParkedModal(false);
+                }}
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-800 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 rounded-lg border border-warning-500/20 bg-warning-500/5 p-3">
+              <p className="text-xs font-semibold text-warning-400">Why it was flagged</p>
+              <p className="mt-1.5 text-sm leading-relaxed text-slate-300">
+                {parkedReasonText ?? 'Detected as a parked or for-sale domain based on registrar, DNS, or page-content signals.'}
+              </p>
+            </div>
+
+            <div className="mt-4 space-y-2 text-sm">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Parked</span>
+                <span className={showParked ? 'font-medium text-warning-400' : parkedInfo?.is_parked === false ? 'text-slate-200' : 'text-amber-400'}>
+                  {showParked ? 'Yes' : parkedInfo?.is_parked === false ? 'No' : 'Unavailable'}
+                </span>
+              </div>
+              {showForSale && (
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400">On Sale</span>
+                  <span className="font-medium text-indigo-400">Yes</span>
+                </div>
+              )}
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Source</span>
+                <span className="text-slate-200">
+                  {parkedInfo?.source === 'apivoid' && parkedInfo?.cached
+                    ? 'Cached APIVoid v2'
+                    : parkedInfo?.source === 'apivoid'
+                    ? 'APIVoid Parked Domain v2'
+                    : 'Built-in Fallback'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Detected</span>
+                <span className="text-slate-200">
+                  {(parkedInfo?.checked_at ?? domain.parked_checked_at)
+                    ? formatTimestampShort(parkedInfo?.checked_at ?? domain.parked_checked_at, timeZone)
+                    : '—'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Registrar</span>
+                <span className="max-w-[60%] truncate text-right text-slate-200">{whois?.registrar ?? '—'}</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Expiry</span>
+                <span className="text-slate-200">
+                  {whois?.expiry_date
+                    ? formatTimestampShort(whois.expiry_date, timeZone)
+                    : '—'}
+                </span>
+              </div>
+            </div>
+
+            {parkedInfo?.error && (
+              <p className="mt-3 text-xs text-warning-400">
+                {parkedInfo.cached
+                  ? `Cached APIVoid result preserved (latest check error: ${parkedInfo.error})`
+                  : `${parkedInfo.error} — built-in fallback used`}
+              </p>
+            )}
+
+            <div className="mt-5 flex items-center justify-between gap-3">
+              <a
+                href={domain.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => e.stopPropagation()}
+                className="inline-flex items-center gap-1 text-xs text-primary-400 hover:underline"
+              >
+                Visit site <ExternalLink className="h-3 w-3" />
+              </a>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowParkedModal(false);
+                }}
+                className="rounded-lg border border-slate-700 px-4 py-2 text-sm font-medium text-slate-300 transition-colors hover:bg-slate-800"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body,
+      )}
+
+      {fullScreenShot && (
+        <FullScreenScreenshotModal
+          url={fullScreenShot.url}
+          domainName={domain.name}
+          screenshotType={fullScreenShot.label}
+          timestamp={fullScreenShot.timestamp}
+          onClose={() => setFullScreenShot(null)}
+        />
+      )}
+    </div>
+  );
+}

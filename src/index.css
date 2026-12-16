@@ -1,0 +1,128 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  font-family: 'Inter', system-ui, sans-serif;
+}
+
+.dark body {
+  background-color: #0b1120;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #1e293b;
+  border-radius: 4px;
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: #1e293b;
+}
+
+:not(.dark) ::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+}
+
+/*
+ * Light theme normalization.
+ * Several components use hard-coded dark utilities (bg-slate-900, text-white,
+ * etc.) instead of dark: variants. In light mode these render as an inverted
+ * negative theme. These overrides remap the hard-coded dark palette to a clean
+ * light palette, restoring white text only on solid colored buttons.
+ */
+html:not(.dark) .bg-slate-950,
+html:not(.dark) .bg-slate-950\/40,
+html:not(.dark) .bg-slate-950\/50,
+html:not(.dark) .bg-slate-950\/30,
+html:not(.dark) .bg-slate-900,
+html:not(.dark) .bg-slate-900\/80,
+html:not(.dark) .bg-slate-900\/50,
+html:not(.dark) .bg-slate-900\/40 {
+  background-color: #ffffff;
+}
+
+html:not(.dark) .bg-slate-800,
+html:not(.dark) .bg-slate-800\/50,
+html:not(.dark) .bg-slate-800\/70 {
+  background-color: #f1f5f9;
+}
+
+html:not(.dark) .hover\:bg-slate-800:hover,
+html:not(.dark) .hover\:bg-slate-800\/50:hover,
+html:not(.dark) .hover\:bg-slate-700:hover,
+html:not(.dark) .hover\:bg-slate-900\/80:hover {
+  background-color: #e2e8f0;
+}
+
+html:not(.dark) .border-slate-800,
+html:not(.dark) .border-slate-800\/50,
+html:not(.dark) .border-slate-700,
+html:not(.dark) .divide-slate-800\/50 > :not([hidden]) ~ :not([hidden]) {
+  border-color: #e2e8f0;
+}
+
+html:not(.dark) .text-white {
+  color: #0f172a;
+}
+
+/* Keep white text on solid colored buttons */
+html:not(.dark) .text-white.bg-primary-600,
+html:not(.dark) .text-white.bg-primary-700,
+html:not(.dark) .text-white.bg-error-600,
+html:not(.dark) .text-white.bg-error-700,
+html:not(.dark) .text-white.bg-accent-600 {
+  color: #ffffff;
+}
+
+html:not(.dark) .text-slate-100,
+html:not(.dark) .text-slate-200 {
+  color: #1e293b;
+}
+
+html:not(.dark) .text-slate-300 {
+  color: #334155;
+}
+
+html:not(.dark) .text-slate-400 {
+  color: #475569;
+}
+
+html:not(.dark) .text-slate-500,
+html:not(.dark) .text-slate-600 {
+  color: #64748b;
+}
+
+/* Status colors: 400 shades are too pale on white; use the 700 range */
+html:not(.dark) .text-accent-400 {
+  color: #047857;
+}
+
+html:not(.dark) .text-error-400 {
+  color: #b91c1c;
+}
+
+html:not(.dark) .text-warning-400 {
+  color: #b45309;
+}
+
+html:not(.dark) .text-primary-400 {
+  color: #1d6af2;
+}
+
+html:not(.dark) .dark\:text-slate-600 {
+  color: #94a3b8;
+}
