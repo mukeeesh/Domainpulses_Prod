@@ -465,49 +465,35 @@ test('10. Resend delivery handles HTTP 200, 403, 500, and network failures witho
     assert.equal(errNet.accepted, false);
     assert.match(errNet.error ?? '', /network connection lost/i);
 
-    // 5) When RESEND_FROM_EMAIL is unset, resolveResendSenderAsync picks a verified non-resend.dev domain dynamically
+    // 5) Sender configuration is mandatory; the helper must not invent a sender from the domain list
     delete mockEnv.RESEND_FROM_EMAIL;
-    mockEnv.RESEND_API_KEY = 're_auto_domain_key_1';
-    let sentFromHeader: unknown = null;
-    globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
-      const target = String(url);
-      if (target.endsWith('/domains')) {
-        return new Response(
-          JSON.stringify({
-            data: [
-              { name: 'unverified.example.com', status: 'pending', capabilities: { sending: 'enabled' } },
-              { name: 'alert.domainpulses.com', status: 'verified', capabilities: { sending: 'enabled' } },
-            ],
-          }),
-          { status: 200 },
-        );
-      }
-      sentFromHeader = (JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>).from;
-      return new Response(JSON.stringify({ id: 'msg_auto_1' }), { status: 200 });
+    let unexpectedSend = false;
+    globalThis.fetch = (async () => {
+      unexpectedSend = true;
+      return new Response(JSON.stringify({ id: 'should_not_send' }), { status: 200 });
     }) as typeof fetch;
-
-    const autoOutcome = await sendViaResend({
+    const missingSenderOutcome = await sendViaResend({
       to: ['exact.user@company.com'],
       subject: 'Verify email',
       html: '<p>Code</p>',
     });
-    assert.equal(autoOutcome.accepted, true);
-    assert.equal(sentFromHeader, 'DomainPulses <alerts@alert.domainpulses.com>');
+    assert.equal(missingSenderOutcome.accepted, false);
+    assert.equal(missingSenderOutcome.status, 'not_configured');
+    assert.equal(unexpectedSend, false);
 
-    // 6) Rejects sending if RESEND_FROM_EMAIL is unset and only unverified or resend.dev domains exist
-    mockEnv.RESEND_API_KEY = 're_no_verified_domain_key';
-    globalThis.fetch = (async () =>
-      new Response(
-        JSON.stringify({ data: [{ name: 'onboarding.resend.dev', status: 'verified' }, { name: 'unverified.org', status: 'pending' }] }),
-        { status: 200 },
-      )) as typeof fetch;
-    const unverifiedOutcome = await sendViaResend({
-      to: ['exact.user@company.com'],
-      subject: 'Verify email',
-      html: '<p>Code</p>',
-    });
-    assert.equal(unverifiedOutcome.accepted, false);
-    assert.equal(unverifiedOutcome.status, 'not_configured');
+    // 6) Rejects onboarding/resend.dev and malformed sender addresses before calling Resend
+    for (const sender of ['DomainPulses <onboarding@resend.dev>', 'not-an-email']) {
+      mockEnv.RESEND_FROM_EMAIL = sender;
+      unexpectedSend = false;
+      const invalidSenderOutcome = await sendViaResend({
+        to: ['exact.user@company.com'],
+        subject: 'Verify email',
+        html: '<p>Code</p>',
+      });
+      assert.equal(invalidSenderOutcome.accepted, false);
+      assert.equal(invalidSenderOutcome.status, 'not_configured');
+      assert.equal(unexpectedSend, false);
+    }
   } finally {
     globalThis.fetch = prevFetch;
     if (prevDeno === undefined) {

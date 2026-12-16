@@ -28,14 +28,6 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    const resendKey = Deno.env.get("RESEND_API_KEY");
-    if (!resendKey) {
-      return new Response(JSON.stringify({ sent: false, error: "RESEND_API_KEY not configured" }), {
-        status: 200,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
-    }
-
     const admin = auth.adminClient;
 
     const { data: ticket, error: ticketError } = await admin
@@ -126,7 +118,7 @@ Deno.serve(async (req: Request) => {
           error: sendRes.error,
         }),
         {
-          status: 200,
+          status: sendRes.status === "not_configured" ? 503 : 502,
           headers: { ...corsHeaders, "Content-Type": "application/json" },
         },
       );
