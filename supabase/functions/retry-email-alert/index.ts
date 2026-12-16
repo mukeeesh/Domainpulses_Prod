@@ -430,6 +430,7 @@ Deno.serve(async (req: Request) => {
       to: [recipient],
       subject,
       html,
+      idempotencyHeaderKey: `email-alert-retry:${alert.id}:${alert.retry_count ?? 0}`,
     });
 
     if (!sendRes.accepted) {

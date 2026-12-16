@@ -2059,7 +2059,7 @@ Deno.serve(async (req: Request) => {
           if (alertError) console.error("Alert insert error:", alertError);
           else {
             abuseAlerts = newAlerts;
-            let recipient = typedDomain.alert_email?.trim() || null;
+            let recipient: string | null = null;
             let alertsEnabled = true;
             if (typedDomain.user_id) {
               const { data: ownerProf } = await supabase
@@ -2069,7 +2069,9 @@ Deno.serve(async (req: Request) => {
                 .maybeSingle();
               const p = ownerProf as { alert_email?: string | null; email?: string | null; email_alerts_enabled?: boolean | null } | null;
               if (p?.email_alerts_enabled === false) alertsEnabled = false;
-              if (!recipient) recipient = p?.alert_email?.trim() || p?.email?.trim() || null;
+              recipient = p?.alert_email?.trim() || typedDomain.alert_email?.trim() || p?.email?.trim() || null;
+            } else {
+              recipient = typedDomain.alert_email?.trim() || null;
             }
             const subject = `[Brand Abuse] ${newAlerts.length} new finding${newAlerts.length === 1 ? "" : "s"} for ${rawDomainName}`;
             if (recipient && alertsEnabled) {
