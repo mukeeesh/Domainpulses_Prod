@@ -26,3 +26,4 @@ dist-ssr
 supabase/.env
 supabase/.temp
 .netlify
+.dyad/
