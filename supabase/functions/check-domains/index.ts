@@ -330,7 +330,7 @@ async function resolveOwnerRecipient(
   domain: DomainRow,
 ): Promise<{ recipient: string | null; fullName: string; alertsEnabled: boolean }> {
   let fullName = "Customer";
-  let recipient: string | null = domain.alert_email?.trim() || null;
+  let recipient: string | null = null;
   let alertsEnabled = true;
 
   if (domain.user_id) {
@@ -347,9 +347,7 @@ async function resolveOwnerRecipient(
     } | null;
     if (p?.email_alerts_enabled === false) alertsEnabled = false;
     if (p?.full_name?.trim()) fullName = p.full_name.trim();
-    if (!recipient) {
-      recipient = p?.alert_email?.trim() || p?.email?.trim() || null;
-    }
+    recipient = p?.alert_email?.trim() || domain.alert_email?.trim() || p?.email?.trim() || null;
   }
 
   if (!recipient && !domain.user_id) {
