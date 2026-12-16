@@ -21,13 +21,6 @@ export interface ResendDomainStatus {
   };
 }
 
-const verifiedDomainCache = new Map<string, { domain: string; fetchedAt: number }>();
-const VERIFIED_DOMAIN_CACHE_TTL_MS = 5 * 60 * 1000;
-
-export function clearResendDomainCache(): void {
-  verifiedDomainCache.clear();
-}
-
 export function extractSenderEmailAddress(fromHeader: string): string {
   const match = fromHeader.match(/<([^>]+)>/);
   return (match ? match[1] : fromHeader).trim().toLowerCase();
@@ -54,15 +47,6 @@ export function resolveResendSender(): {
   return { from, senderEmail, senderDomain, usingDefaultOnboarding };
 }
 
-function pickVerifiedResendDomain(domains: ResendDomainStatus[]): ResendDomainStatus | undefined {
-  return domains.find((d) => {
-    const name = d.name.trim().toLowerCase();
-    const isVerified = d.status.trim().toLowerCase() === "verified";
-    const sendingEnabled = (d.capabilities?.sending ?? "enabled").toLowerCase() !== "disabled";
-    return Boolean(name) && name !== "resend.dev" && !name.endsWith(".resend.dev") && isVerified && sendingEnabled;
-  });
-}
-
 export async function resolveResendSenderAsync(apiKey: string): Promise<{
   from: string;
   senderEmail: string;
@@ -78,19 +62,6 @@ export async function resolveResendSenderAsync(apiKey: string): Promise<{
 
   if (!apiKey) {
     return { ...explicit, domains: [], lookupError: "RESEND_API_KEY missing" };
-  }
-
-  const cached = verifiedDomainCache.get(apiKey);
-  if (cached && Date.now() - cached.fetchedAt < VERIFIED_DOMAIN_CACHE_TTL_MS) {
-    const senderEmail = `alerts@${cached.domain}`;
-    return {
-      from: `DomainPulses <${senderEmail}>`,
-      senderEmail,
-      senderDomain: cached.domain,
-      usingDefaultOnboarding: false,
-      domains: [{ name: cached.domain, status: "verified" }],
-      lookupError: null,
-    };
   }
 
   try {
@@ -124,20 +95,6 @@ export async function resolveResendSenderAsync(apiKey: string): Promise<{
         region: d.region,
         capabilities: d.capabilities,
       }));
-
-    const verified = pickVerifiedResendDomain(domains);
-    if (verified) {
-      verifiedDomainCache.set(apiKey, { domain: verified.name, fetchedAt: Date.now() });
-      const senderEmail = `alerts@${verified.name}`;
-      return {
-        from: `DomainPulses <${senderEmail}>`,
-        senderEmail,
-        senderDomain: verified.name,
-        usingDefaultOnboarding: false,
-        domains,
-        lookupError: null,
-      };
-    }
 
     return { ...explicit, domains, lookupError: null };
   } catch (err) {
@@ -214,22 +171,9 @@ export async function inspectResendConfiguration(
             base.domainVerified = false;
             base.diagnosticError = `Sender domain "${explicit.senderDomain}" is not added to this Resend account. Add and verify it at https://resend.com/domains.`;
           }
-        } else if (domains.length > 0 && explicit.usingDefaultOnboarding) {
-          const firstVerified = pickVerifiedResendDomain(domains);
-          if (firstVerified) {
-            const autoFrom = `DomainPulses <alerts@${firstVerified.name}>`;
-            verifiedDomainCache.set(apiKey, { domain: firstVerified.name, fetchedAt: Date.now() });
-            base.fromEmail = autoFrom;
-            base.senderDomain = firstVerified.name;
-            base.usingDefaultOnboarding = false;
-            base.domainVerified = true;
-            base.domainStatus = firstVerified.status;
-            base.diagnosticError = !webhookSecret
-              ? "RESEND_WEBHOOK_SECRET is missing in Supabase Edge Function Secrets. Domain verification is active."
-              : null;
-          } else {
-            base.diagnosticError = `Domain "${domains[0].name}" in Resend has status "${domains[0].status}". Verify DNS records at https://resend.com/domains and set RESEND_FROM_EMAIL.`;
-          }
+        } else if (explicit.usingDefaultOnboarding) {
+          base.domainVerified = false;
+          base.diagnosticError = "RESEND_FROM_EMAIL is missing or uses resend.dev. Configure a sender address on a verified Resend domain in Supabase Edge Function Secrets.";
         }
       } else {
         const txt = await resp.text().catch(() => "");
@@ -355,21 +299,26 @@ export async function sendViaResend(params: SendResendParams): Promise<SendResen
     };
   }
 
-  const { from, usingDefaultOnboarding } = await resolveResendSenderAsync(apiKey);
-
-  if (usingDefaultOnboarding || !from) {
+  const configuredFrom = Deno.env.get("RESEND_FROM_EMAIL")?.trim() ?? "";
+  const configuredEmail = extractSenderEmailAddress(configuredFrom);
+  if (
+    !configuredFrom ||
+    !/^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(configuredEmail) ||
+    extractEmailDomain(configuredEmail) === "resend.dev"
+  ) {
     return {
       accepted: false,
       status: "not_configured",
       permanentFailure: true,
       httpStatus: null,
       messageId: null,
-      fromEmail: from || "Not configured",
-      error: "RESEND_FROM_EMAIL is missing or uses onboarding@resend.dev, and no verified sending domain was found in Resend. Configure RESEND_FROM_EMAIL.",
-      providerResponse: { error: "missing_resend_from_email" },
+      fromEmail: configuredFrom || "Not configured",
+      error: "RESEND_FROM_EMAIL must be a valid sender address on your verified domain. Configure it in Supabase Edge Function Secrets.",
+      providerResponse: { error: "invalid_or_missing_resend_from_email" },
     };
   }
 
+  const from = configuredFrom;
   let lastOutcome: SendResendOutcome = {
     accepted: false,
     status: "failed",

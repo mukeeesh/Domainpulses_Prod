@@ -266,6 +266,7 @@ export function EmailAlertsDashboard({
   // Alert configuration state (bound cleanly to authenticated user's profile)
   const [alertsEnabled, setAlertsEnabled] = useState(true);
   const [recipientDraft, setRecipientDraft] = useState('');
+  const [savedAlertEmail, setSavedAlertEmail] = useState<string | null>(null);
   const [accountEmail, setAccountEmail] = useState<string | null>(null);
   const [configSaving, setConfigSaving] = useState(false);
   const [testingEmail, setTestingEmail] = useState(false);
@@ -299,6 +300,7 @@ export function EmailAlertsDashboard({
       ]);
 
       setAlertsEnabled(settings.enabled);
+      setSavedAlertEmail(settings.alertEmail);
       setRecipientDraft(settings.alertEmail ?? '');
       setAccountEmail(settings.accountEmail);
       setAlerts(alertRows);
@@ -349,6 +351,7 @@ export function EmailAlertsDashboard({
     setConfigAck(null);
     try {
       await saveAlertSettings({ alertEmail: trimmed || null, enabled: alertsEnabled });
+      setSavedAlertEmail(trimmed || null);
       await refreshProfile();
       setConfigAck({
         ok: true,
@@ -369,16 +372,19 @@ export function EmailAlertsDashboard({
       setConfigAck({ ok: false, text: 'Enter a valid recipient email before sending a test.' });
       return;
     }
+    if (trimmed !== (savedAlertEmail ?? '')) {
+      setConfigAck({ ok: false, text: 'Save your recipient email changes before sending a test. The test goes to the saved recipient.' });
+      return;
+    }
     setTestingEmail(true);
     setConfigAck(null);
     try {
-      const target = trimmed || accountEmail || undefined;
-      const res = await sendTestAlertEmail({ email: target });
+      const res = await sendTestAlertEmail();
       await loadAll();
       if (res.sent) {
         setConfigAck({
           ok: true,
-          text: `Test email ${res.delivery_status ?? 'accepted'} by provider for ${res.recipient ?? target}${res.provider_message_id ? ` (ID: ${res.provider_message_id})` : ''}.`,
+          text: `Test email ${res.delivery_status ?? 'accepted'} by provider for ${res.recipient ?? effectiveRecipient}${res.provider_message_id ? ` (ID: ${res.provider_message_id})` : ''}.`,
         });
       } else {
         setConfigAck({
@@ -457,7 +463,9 @@ export function EmailAlertsDashboard({
     return map;
   }, [alerts]);
 
-  const effectiveRecipient = recipientDraft.trim() || accountEmail || 'Not configured';
+  const effectiveRecipient = savedAlertEmail?.trim() || accountEmail || 'Not configured';
+  const recipientDirty = recipientDraft.trim() !== (savedAlertEmail ?? '');
+  const recipientInvalid = Boolean(recipientDraft.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientDraft.trim()));
   const lastAcceptedAlert = useMemo(
     () => alerts.find((a) => {
       const s = getEffectiveDeliveryStatus(a);
@@ -562,7 +570,7 @@ export function EmailAlertsDashboard({
               return (
                 <tr key={a.id} className="dark:bg-slate-900/50 bg-white">
                   <td className="px-4 py-3 text-xs max-w-xs">
-                    <div className="font-medium dark:text-white text-slate-900 truncate">{a.recipient ?? '—'}</div>
+                    <div className="font-medium dark:text-white text-slate-900 break-all" title={a.recipient ?? undefined}>{a.recipient ?? '—'}</div>
                     <div className="truncate text-[10px] dark:text-slate-500 text-slate-400" title={`From: ${senderDisplay}`}>
                       From: {senderDisplay}
                     </div>
@@ -974,29 +982,35 @@ export function EmailAlertsDashboard({
         <EmptyBox text="No monitoring incident lifecycle events match your filters." />
       ) : (
         <div className="divide-y dark:divide-slate-800 divide-slate-200 overflow-hidden rounded-2xl border dark:border-slate-800 dark:bg-slate-900/50 border-slate-200 bg-white">
-          {rows.map((ev) => (
-            <div key={ev.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <span className="rounded bg-slate-800/80 px-2 py-0.5 font-mono text-[10px] text-slate-200">
-                  {ev.event_type}
+          {rows.map((ev) => {
+            const recipient = typeof ev.details?.recipient === 'string' ? ev.details.recipient : null;
+            const deliveryStatus = typeof ev.details?.delivery_status === 'string' ? ev.details.delivery_status : null;
+            return (
+              <div key={ev.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs">
+                <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+                  <span className="rounded bg-slate-800/80 px-2 py-0.5 font-mono text-[10px] text-slate-200">
+                    {ev.event_type}
+                  </span>
+                  <span className="font-mono font-semibold dark:text-primary-400 text-primary-600">{ev.domain_name}</span>
+                  <span className="dark:text-slate-200 text-slate-700">{ev.title}</span>
+                  {recipient && <span className="break-all text-slate-400">To: {recipient}</span>}
+                  {deliveryStatus && <span className="text-slate-400">{deliveryStatus}</span>}
+                  {ev.incident_ref && (
+                    <button
+                      type="button"
+                      onClick={() => openIncidentByRef(ev.incident_ref, ev.incident_id)}
+                      className="font-mono text-primary-400 hover:underline shrink-0"
+                    >
+                      {ev.incident_ref}
+                    </button>
+                  )}
+                </div>
+                <span className="dark:text-slate-500 text-slate-400 whitespace-nowrap">
+                  {formatTimestamp(ev.created_at, timeZone)} {timeZone.id}
                 </span>
-                <span className="font-mono font-semibold dark:text-primary-400 text-primary-600">{ev.domain_name}</span>
-                <span className="dark:text-slate-200 text-slate-700 truncate">{ev.title}</span>
-                {ev.incident_ref && (
-                  <button
-                    type="button"
-                    onClick={() => openIncidentByRef(ev.incident_ref, ev.incident_id)}
-                    className="font-mono text-primary-400 hover:underline shrink-0"
-                  >
-                    {ev.incident_ref}
-                  </button>
-                )}
               </div>
-              <span className="dark:text-slate-500 text-slate-400 whitespace-nowrap">
-                {formatTimestamp(ev.created_at, timeZone)} {timeZone.id}
-              </span>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
@@ -1064,11 +1078,11 @@ export function EmailAlertsDashboard({
           <div className="text-[11px] font-semibold uppercase tracking-wide dark:text-slate-400 text-slate-500">
             Recipient Email
           </div>
-          <div className="mt-2 truncate text-sm font-semibold dark:text-white text-slate-900" title={effectiveRecipient}>
+          <div className="mt-2 break-words text-sm font-semibold dark:text-white text-slate-900" title={effectiveRecipient}>
             {effectiveRecipient}
           </div>
           <p className="mt-1 text-[11px] dark:text-slate-500 text-slate-400">
-            {recipientDraft.trim() ? 'Custom console recipient' : 'Default account email'}
+            {savedAlertEmail ? 'Saved notification address' : 'Using account email'}
           </p>
         </div>
 
@@ -1195,8 +1209,13 @@ export function EmailAlertsDashboard({
               value={recipientDraft}
               onChange={(e) => setRecipientDraft(e.target.value)}
               placeholder={accountEmail ?? 'alerts@company.com'}
-              className="w-full rounded-xl border dark:border-slate-700 dark:bg-slate-950 dark:text-white border-slate-300 bg-slate-50 px-3 py-2 text-sm outline-none focus:border-primary-500"
+              aria-invalid={recipientInvalid}
+              aria-describedby={recipientInvalid ? 'alertRecipientError' : 'alertRecipientState'}
+              className={`w-full rounded-xl border dark:bg-slate-950 dark:text-white bg-slate-50 px-3 py-2 text-sm outline-none ${recipientInvalid ? 'border-error-500 focus:border-error-500' : 'dark:border-slate-700 border-slate-300 focus:border-primary-500'}`}
             />
+            <p id={recipientInvalid ? 'alertRecipientError' : 'alertRecipientState'} className={`mt-1 text-[11px] ${recipientInvalid ? 'text-error-500' : recipientDirty ? 'text-amber-400' : 'dark:text-slate-500 text-slate-400'}`}>
+              {recipientInvalid ? 'Enter a valid email address (for example, name@company.com).' : recipientDirty ? 'Unsaved recipient changes' : 'Recipient settings saved'}
+            </p>
           </div>
           <div className="flex flex-wrap gap-2">
             <button

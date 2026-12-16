@@ -180,7 +180,7 @@ Deno.serve(async (req: Request) => {
     }
     const profileTyped = profileRow as { alert_email?: string | null; email?: string | null; email_alerts_enabled?: boolean | null } | null;
     const profileAlertEmail = profileTyped?.alert_email ?? null;
-    const recipient = requestedEmail || domainAlertEmail || profileAlertEmail || profileTyped?.email || user.email || null;
+    const recipient = profileAlertEmail || requestedEmail || domainAlertEmail || profileTyped?.email || user.email || null;
     const subject = domainName
       ? `Alert email confirmed for ${domainName} — Domain Monitor`
       : "Alert email confirmed — Domain Monitor";
