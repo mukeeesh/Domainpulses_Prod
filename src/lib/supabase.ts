@@ -1,7 +1,10 @@
 import { createClient } from '@supabase/supabase-js';
+import { getSupabaseConfig } from './supabaseConfig';
 
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string;
-const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string;
+const config = getSupabaseConfig();
+if (!config) {
+  throw new Error('Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.');
+}
 
 const AUTH_PERSISTENCE_KEY = 'dp_auth_persistence';
 
@@ -85,7 +88,7 @@ const authStorage = {
   },
 };
 
-export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
+export const supabase = createClient(config.url, config.anonKey, {
   auth: {
     storage: authStorage,
     persistSession: true,
