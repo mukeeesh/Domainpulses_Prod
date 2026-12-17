@@ -3,7 +3,7 @@ import {
   Plus, RefreshCw, Radar, Loader2, AlertCircle, Globe, Search,
   Sun, Moon, Clock, Layers, PanelLeftClose, PanelLeftOpen, Settings,
   Trash2, FileSpreadsheet, FileText as FileTextIcon, CheckCircle2,
-  LogOut, Shield, TicketCheck, Info, Activity, ChevronDown, Bell, Building2, CheckCircle2 as VerifiedIcon,
+  LogOut, Shield, TicketCheck, Info, Activity, ChevronDown, Bell, Building2, CheckCircle2 as VerifiedIcon, Download,
 } from 'lucide-react';
 import type { Domain, DomainIntel } from '@/lib/supabase';
 import { fetchDomains, deleteDomain, toggleDomain, runChecks, addDomainsBulk, runBulkDomainLookups, fetchCveFindings, fetchDomainIntel, fetchMonitoringIncidents, fetchEmailAlerts, fetchBrandAbuseAlerts, lookupDomainIntel, getAlertEmail, setAlertEmail, sendTestAlertEmail, type BulkAddResult } from '@/lib/api';
@@ -290,6 +290,28 @@ function Dashboard() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [tzOpen, setTzOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
+
+  // Close the export dropdown when clicking outside or pressing Escape
+  useEffect(() => {
+    if (!exportOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExportOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [exportOpen]);
+
   const [settingsEmailDraft, setSettingsEmailDraft] = useState('');
   const [settingsEmailSaving, setSettingsEmailSaving] = useState(false);
   const [settingsEmailSaved, setSettingsEmailSaved] = useState(false);
@@ -1094,22 +1116,37 @@ function Dashboard() {
                     <Plus className="h-3.5 w-3.5" />
                     Add Single Domain
                   </button>
-                  <button
-                    onClick={() => handleCveExport('csv')}
-                    disabled={exporting || checkedIds.size === 0}
-                    className="flex items-center gap-1.5 rounded-lg border dark:border-slate-700 dark:bg-slate-800/50 dark:text-slate-200 dark:hover:bg-slate-800 dark:disabled:opacity-50 border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100 px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    {exporting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileTextIcon className="h-3.5 w-3.5" />}
-                    Export CSV
-                  </button>
-                  <button
-                    onClick={handleDomainExport}
-                    disabled={exporting || (filtered.length === 0 && !domains.some((domain) => checkedIds.has(domain.id)))}
-                    className="flex items-center gap-1.5 rounded-lg border dark:border-slate-700 dark:bg-slate-800/50 dark:text-slate-200 dark:hover:bg-slate-800 dark:disabled:opacity-50 border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100 px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    {exporting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileSpreadsheet className="h-3.5 w-3.5" />}
-                    {exporting ? 'Exporting...' : 'Export XLSX'}
-                  </button>
+                  <div ref={exportMenuRef} className="relative">
+                    <button
+                      onClick={() => setExportOpen((v) => !v)}
+                      disabled={exporting || domains.length === 0}
+                      className="flex items-center gap-1.5 rounded-lg border dark:border-slate-700 dark:bg-slate-800/50 dark:text-slate-200 dark:hover:bg-slate-800 dark:disabled:opacity-50 border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100 px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {exporting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+                      {exporting ? 'Exporting...' : 'Export'}
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    </button>
+                    {exportOpen && (
+                      <div className="absolute right-0 top-10 z-50 w-56 rounded-xl border dark:border-slate-700 dark:bg-slate-900 border-slate-200 bg-white py-1 shadow-2xl animate-slide-up">
+                        <button
+                          onClick={() => { setExportOpen(false); handleCveExport('csv'); }}
+                          disabled={exporting || checkedIds.size === 0}
+                          className="flex w-full items-center gap-2 px-3 py-2 text-sm text-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          <FileTextIcon className="h-3.5 w-3.5" />
+                          Export as CSV (.csv)
+                        </button>
+                        <button
+                          onClick={() => { setExportOpen(false); handleDomainExport(); }}
+                          disabled={exporting}
+                          className="flex w-full items-center gap-2 px-3 py-2 text-sm text-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          <FileSpreadsheet className="h-3.5 w-3.5" />
+                          Export as Excel (.xlsx)
+                        </button>
+                      </div>
+                    )}
+                  </div>
                   <button
                     onClick={() => setShowBulkRemove(true)}
                     disabled={checkedIds.size === 0}
