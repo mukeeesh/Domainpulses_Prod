@@ -983,20 +983,23 @@ function isMissingSchemaError(err: unknown): boolean {
 export async function fetchMonitoringIncidents(allUsers = false): Promise<MonitoringIncident[]> {
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return [];
-  let q = supabase
-    .from('monitoring_incidents')
-    .select('*')
-    .order('detected_at', { ascending: false })
-    .limit(150);
-  if (!allUsers) {
-    q = q.eq('user_id', user.id);
+  const incidents: MonitoringIncident[] = [];
+  for (let page = 0; ; page++) {
+    let q = supabase
+      .from('monitoring_incidents')
+      .select('*')
+      .order('detected_at', { ascending: false })
+      .range(page * 1000, page * 1000 + 999);
+    if (!allUsers) q = q.eq('user_id', user.id);
+    const { data, error } = await q;
+    if (error) {
+      if (isMissingSchemaError(error)) return [];
+      throw error;
+    }
+    incidents.push(...((data ?? []) as MonitoringIncident[]));
+    if (!data || data.length < 1000) break;
   }
-  const { data, error } = await q;
-  if (error) {
-    if (isMissingSchemaError(error)) return [];
-    throw error;
-  }
-  return (data ?? []) as MonitoringIncident[];
+  return incidents;
 }
 
 export async function fetchIncidentEvents(incidentId?: string, allUsers = false): Promise<IncidentEvent[]> {
