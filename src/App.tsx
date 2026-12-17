@@ -183,13 +183,27 @@ function Shell({ route, setRoute, isAdmin, profile, refreshProfile, signOut }: S
                     <p className="truncate text-xs dark:text-slate-500 text-slate-400">{profile?.email}</p>
                     <p className="mt-1 text-xs dark:text-slate-400 text-slate-500">{isAdmin ? 'Administrator' : 'Customer'} · {profile?.membership_status ?? 'FREE'} membership</p>
                     <div className="mt-1.5 flex flex-wrap gap-1.5">
-                      <span className="inline-flex items-center gap-1 rounded bg-accent-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-accent-500">
-                        <VerifiedIcon className="h-2.5 w-2.5" /> Email Verified
-                      </span>
-                      <span className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${profile?.org_domain_verified ? 'bg-primary-500/15 text-primary-400' : 'bg-slate-500/15 text-slate-400'}`}>
-                        <Building2 className="h-2.5 w-2.5" />
-                        {profile?.org_domain_verified ? `Org: ${profile.org_domain}` : 'Org Unverified'}
-                      </span>
+                      {profile?.email_verified === true ? (
+                        <span className="inline-flex items-center gap-1 rounded bg-accent-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-accent-600 dark:text-accent-400">
+                          <CheckCircle2 className="h-2.5 w-2.5" /> Email Verified
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded bg-error-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-error-600 dark:text-error-400">
+                          <AlertCircle className="h-2.5 w-2.5" /> Email Unverified
+                        </span>
+                      )}
+                      {profile?.org_domain_verified === true ? (
+                        <span className="inline-flex items-center gap-1 rounded bg-accent-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-accent-600 dark:text-accent-400">
+                          <CheckCircle2 className="h-2.5 w-2.5" /> Org Verified
+                          {profile.org_domain && (
+                            <span className="ml-0.5 text-[10px] opacity-80">({profile.org_domain})</span>
+                          )}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded bg-warning-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-warning-600 dark:text-warning-400">
+                          <AlertCircle className="h-2.5 w-2.5" /> Org Unverified
+                        </span>
+                      )}
                     </div>
                   </div>
                   <button
