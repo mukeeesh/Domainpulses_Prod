@@ -6,8 +6,9 @@ import {
   LogOut, Shield, TicketCheck, Info, Activity, ChevronDown, Bell, Building2, CheckCircle2 as VerifiedIcon,
 } from 'lucide-react';
 import type { Domain, DomainIntel } from '@/lib/supabase';
-import { fetchDomains, deleteDomain, toggleDomain, runChecks, addDomainsBulk, runBulkDomainLookups, fetchCveFindings, lookupDomainIntel, getAlertEmail, setAlertEmail, sendTestAlertEmail, type BulkAddResult } from '@/lib/api';
+import { fetchDomains, deleteDomain, toggleDomain, runChecks, addDomainsBulk, runBulkDomainLookups, fetchCveFindings, fetchDomainIntel, fetchMonitoringIncidents, fetchEmailAlerts, fetchBrandAbuseAlerts, lookupDomainIntel, getAlertEmail, setAlertEmail, sendTestAlertEmail, type BulkAddResult } from '@/lib/api';
 import { buildCveRows, rowsToCsv, rowsToXlsx, downloadFile } from '@/lib/cveExport';
+import { buildDomainMonitoringWorkbook, downloadDomainWorkbook, filterDomainsForExport } from '@/lib/domainExport';
 import { getNextNewlyAddedExpiryMs, isConfirmedOffline, isNewlyAddedWithin24h, isTransportReachable } from '@/lib/domainStatus';
 import { useApp, TIME_ZONES, type TimeZoneId } from '@/lib/theme';
 import { formatTimestamp } from '@/lib/format';
@@ -280,6 +281,7 @@ function Dashboard() {
   const [showBulkRemove, setShowBulkRemove] = useState(false);
   const [bulkRemoving, setBulkRemoving] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [exportMessage, setExportMessage] = useState<string | null>(null);
   const [bulkRefreshing, setBulkRefreshing] = useState(false);
   const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null);
   // Guards against duplicate concurrent scans (toolbar Run Check Now / bulk refresh)
@@ -659,6 +661,39 @@ function Dashboard() {
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Export failed');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleDomainExport = async () => {
+    const exportDomains = filterDomainsForExport(domains, checkedIds, filtered);
+    if (!exportDomains.length) return;
+    setExporting(true);
+    setError(null);
+    setExportMessage(null);
+    try {
+      const [incidents, emailAlerts, intelEntries, brandAlertEntries] = await Promise.all([
+        fetchMonitoringIncidents(),
+        fetchEmailAlerts(),
+        Promise.all(exportDomains.map((domain) => fetchDomainIntel(domain.id))),
+        Promise.all(exportDomains.map((domain) => fetchBrandAbuseAlerts(domain.id))),
+      ]);
+      const intel = new Map(exportDomains.map((domain, index) => [domain.id, intelEntries[index]]));
+      const includedIds = new Set(exportDomains.map((domain) => domain.id));
+      const includedNames = new Set(exportDomains.map((domain) => domain.name.toLowerCase()));
+      const workbookBuffer = await buildDomainMonitoringWorkbook({
+        domains: exportDomains,
+        intel,
+        incidents: incidents.filter((incident) => (incident.domain_id && includedIds.has(incident.domain_id)) || includedNames.has(incident.domain_name.toLowerCase())),
+        emailAlerts: emailAlerts.filter((alert) => alert.domain_id != null && includedIds.has(alert.domain_id)),
+        brandAlerts: brandAlertEntries.flat(),
+      });
+      const stamp = new Date().toISOString().slice(0, 10);
+      downloadDomainWorkbook(workbookBuffer, `DomainPulses_Domain_Monitoring_Report_${stamp}.xlsx`);
+      setExportMessage(`Exported ${exportDomains.length} unique domain${exportDomains.length === 1 ? '' : 's'}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Domain export failed');
     } finally {
       setExporting(false);
     }
@@ -1068,12 +1103,12 @@ function Dashboard() {
                     Export CSV
                   </button>
                   <button
-                    onClick={() => handleCveExport('xlsx')}
-                    disabled={exporting || checkedIds.size === 0}
+                    onClick={handleDomainExport}
+                    disabled={exporting || (filtered.length === 0 && !domains.some((domain) => checkedIds.has(domain.id)))}
                     className="flex items-center gap-1.5 rounded-lg border dark:border-slate-700 dark:bg-slate-800/50 dark:text-slate-200 dark:hover:bg-slate-800 dark:disabled:opacity-50 border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100 px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50"
                   >
-                    <FileSpreadsheet className="h-3.5 w-3.5" />
-                    Export XLSX
+                    {exporting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileSpreadsheet className="h-3.5 w-3.5" />}
+                    {exporting ? 'Exporting...' : 'Export XLSX'}
                   </button>
                   <button
                     onClick={() => setShowBulkRemove(true)}
@@ -1086,6 +1121,7 @@ function Dashboard() {
                 </div>
               </div>
             )}
+            {exportMessage && <p className="-mt-3 mb-4 text-xs font-medium text-emerald-600 dark:text-emerald-400" role="status">{exportMessage}</p>}
 
             {/* Filters + search */}
             <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
