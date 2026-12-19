@@ -1,7 +1,13 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { getSupabaseConfig } from './lib/supabaseConfig';
+import { installSafeCssRules } from './lib/safeCssRules';
 import './index.css';
+
+// Allow screenshot utilities to safely iterate document.styleSheets
+// even when cross-origin stylesheets (e.g. Google Fonts) block cssRules
+// access under the same-origin policy.
+installSafeCssRules();
 
 const root = createRoot(document.getElementById('root')!);
 
