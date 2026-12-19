@@ -320,7 +320,7 @@ async function fetchRDAP(domain: string): Promise<{ info: WhoisInfo; source: Thr
   const resp = await fetchJsonWithRetry<Record<string, unknown>>(
     `https://rdap.org/domain/${encodeURIComponent(domain)}`,
     { headers: { Accept: "application/rdap+json" } },
-    { provider: "RDAP", timeoutMs: 8000, maxRetries: 1 },
+    { provider: "RDAP", timeoutMs: 5000, maxRetries: 1 },
   );
 
   if (!resp.ok || !resp.data) {
@@ -449,7 +449,7 @@ async function fetchDNS(domain: string): Promise<{ records: DnsRecords; source: 
     const resp = await fetchJsonWithRetry<{ Answer?: Array<{ data?: unknown }> }>(
       `https://dns.google/resolve?name=${encodeURIComponent(domain)}&type=${q.type}`,
       { headers: { Accept: "application/dns-json" } },
-      { provider: "Google DNS", timeoutMs: 5000, maxRetries: 1 },
+      { provider: "Google DNS", timeoutMs: 3500, maxRetries: 1 },
     );
     if (resp.ok && resp.data) {
       successes++;
@@ -484,7 +484,7 @@ async function fetchNetworkWhois(dns: DnsRecords): Promise<NetworkWhois> {
   const ipapi = await fetchJsonWithRetry<Record<string, unknown>>(
     `https://ipapi.co/${encodeURIComponent(ip)}/json/`,
     {},
-    { provider: "ipapi.co", timeoutMs: 5000, maxRetries: 1 },
+    { provider: "ipapi.co", timeoutMs: 2500, maxRetries: 0 },
   );
   if (ipapi.ok && ipapi.data && !ipapi.data.error) {
     const d = ipapi.data;
@@ -502,7 +502,7 @@ async function fetchNetworkWhois(dns: DnsRecords): Promise<NetworkWhois> {
   const ipwho = await fetchJsonWithRetry<Record<string, unknown>>(
     `https://ipwho.is/${encodeURIComponent(ip)}`,
     {},
-    { provider: "ipwho.is", timeoutMs: 5000, maxRetries: 1 },
+    { provider: "ipwho.is", timeoutMs: 2500, maxRetries: 0 },
   );
   if (ipwho.ok && ipwho.data && ipwho.data.success !== false) {
     const d = ipwho.data as Record<string, unknown> & { connection?: { asn?: number; org?: string; isp?: string } };
@@ -550,7 +550,7 @@ async function scanPorts(domain: string): Promise<ServiceScan[]> {
   };
 
   await Promise.all(COMMON_PORTS.map(async (port) => {
-    const open = await connectWithTimeout(domain, port, 1800);
+    const open = await connectWithTimeout(domain, port, 1200);
     if (open) {
       results.push({ port, protocol: "tcp", state: "open", service: services[port] ?? "unknown" });
     }
@@ -650,7 +650,7 @@ async function fetchVirusTotalReputation(
   }>(
     `https://www.virustotal.com/api/v3/domains/${encodeURIComponent(domain)}`,
     { headers: { "x-apikey": vtKey, Accept: "application/json" } },
-    { provider: "VirusTotal", timeoutMs: 10000, maxRetries: 2 },
+    { provider: "VirusTotal", timeoutMs: 6500, maxRetries: 1 },
   );
 
   base.http_status = resp.status;
@@ -766,7 +766,7 @@ async function fetchApiVoidDomainReputationFallback(
     provider: "APIVoid Domain Reputation",
     apiKey,
     payload: { host },
-    timeoutMs: 10000,
+    timeoutMs: 6000,
     maxRetries: 1,
   });
 
@@ -878,7 +878,7 @@ async function fetchIpReputation(
   }>(
     `https://www.virustotal.com/api/v3/ip_addresses/${encodeURIComponent(ip)}`,
     { headers: { "x-apikey": vtKey, Accept: "application/json" } },
-    { provider: "VirusTotal IP", timeoutMs: 8000, maxRetries: 1 },
+    { provider: "VirusTotal IP", timeoutMs: 5000, maxRetries: 1 },
   );
 
   if (!resp.ok || !resp.data?.data?.attributes) {
@@ -929,142 +929,147 @@ function parseIsoOrTimestamp(isoOrDate: unknown, tsSeconds: unknown): string | n
   return null;
 }
 
-async function fetchSslInfo(
+async function fetchApiVoidSslInfo(
+  domain: string,
+  apiKey: string,
+): Promise<{ ssl: SslInfo; source: ThreatSourceStatus } | null> {
+  const checkedAt = new Date().toISOString();
+  const host = normalizeApiVoidHost(domain) ?? domain;
+  const resp = await callApiVoidEndpoint<{
+    certificate?: {
+      found?: boolean;
+      debug_message?: string;
+      fingerprint_sha256?: string;
+      type?: string;
+      name_match?: boolean;
+      expired?: boolean;
+      revoked?: boolean;
+      valid?: boolean;
+      blacklisted?: boolean;
+      self_signed?: boolean;
+      details?: {
+        subject?: { common_name?: string; organization?: string; country?: string };
+        issuer?: { common_name?: string; organization?: string; country?: string };
+        validity?: {
+          days_left?: number;
+          valid_from?: string;
+          valid_to?: string;
+          valid_from_timestamp?: number;
+          valid_to_timestamp?: number;
+        };
+        signature?: { type?: string };
+        key?: { algorithm?: string; size?: number };
+        extensions?: { subject_alternative_name?: string; alternative_names?: string[] };
+      };
+    };
+  }>({
+    endpoint: "https://api.apivoid.com/v2/ssl-info",
+    provider: "APIVoid SSL Info",
+    apiKey,
+    payload: { host },
+    timeoutMs: 6000,
+    maxRetries: 1,
+  });
+
+  const cert = resp.data?.certificate;
+  if (resp.ok && cert && cert.found) {
+    const details = cert.details;
+    const validFrom = parseIsoOrTimestamp(details?.validity?.valid_from, details?.validity?.valid_from_timestamp);
+    const validTo = parseIsoOrTimestamp(details?.validity?.valid_to, details?.validity?.valid_to_timestamp);
+    const daysLeft = typeof details?.validity?.days_left === "number"
+      ? details.validity.days_left
+      : validTo
+      ? Math.floor((new Date(validTo).getTime() - Date.now()) / (1000 * 60 * 60 * 24))
+      : null;
+
+    const expired = typeof cert.expired === "boolean" ? cert.expired : (daysLeft !== null ? daysLeft < 0 : null);
+    const status: SslInfo["status"] = expired
+      ? "EXPIRED"
+      : cert.valid === false || cert.revoked === true || cert.name_match === false
+      ? "INVALID"
+      : "VALID";
+
+    let altNames: string[] | null = null;
+    if (Array.isArray(details?.extensions?.alternative_names)) {
+      altNames = details.extensions.alternative_names;
+    } else if (typeof details?.extensions?.subject_alternative_name === "string") {
+      altNames = details.extensions.subject_alternative_name
+        .split(",")
+        .map((s) => s.replace(/^DNS:/i, "").trim())
+        .filter(Boolean);
+    }
+
+    const ssl: SslInfo = {
+      status,
+      found: true,
+      source: "apivoid",
+      cert_type: cert.type ?? null,
+      issuer: details?.issuer
+        ? {
+            common_name: details.issuer.common_name ?? null,
+            organization: details.issuer.organization ?? null,
+            country: details.issuer.country ?? null,
+          }
+        : null,
+      subject: details?.subject
+        ? {
+            common_name: details.subject.common_name ?? null,
+            organization: details.subject.organization ?? null,
+            country: details.subject.country ?? null,
+          }
+        : null,
+      valid_from: validFrom,
+      valid_to: validTo,
+      days_left: daysLeft,
+      name_match: typeof cert.name_match === "boolean" ? cert.name_match : null,
+      self_signed: typeof cert.self_signed === "boolean" ? cert.self_signed : null,
+      expired,
+      revoked: typeof cert.revoked === "boolean" ? cert.revoked : null,
+      blacklisted: typeof cert.blacklisted === "boolean" ? cert.blacklisted : null,
+      alternative_names: altNames,
+      key_algorithm: details?.key?.algorithm ?? null,
+      key_size: typeof details?.key?.size === "number" ? details.key.size : null,
+      signature_type: details?.signature?.type ?? null,
+      fingerprint_sha256: cert.fingerprint_sha256 ?? null,
+      error: cert.debug_message || null,
+      checked_at: checkedAt,
+    };
+
+    return {
+      ssl,
+      source: {
+        name: "APIVoid SSL Info v2",
+        role: "SSL/TLS certificate",
+        status: "ok",
+        detail: `${ssl.status}${ssl.days_left !== null ? ` (${ssl.days_left}d remaining)` : ""}`,
+        checked_at: checkedAt,
+      },
+    };
+  }
+
+  // Confirmed absence: APIVoid SSL inspection succeeded and verified no certificate is issued
+  if (resp.ok && cert && cert.found === false) {
+    const ssl = emptySsl("UNAVAILABLE", "apivoid", null);
+    return {
+      ssl,
+      source: {
+        name: "APIVoid SSL Info v2",
+        role: "SSL/TLS certificate",
+        status: "not_found",
+        detail: "No SSL certificate issued",
+        checked_at: checkedAt,
+      },
+    };
+  }
+
+  return null;
+}
+
+async function resolveSslFallback(
   domain: string,
   vtCert: Record<string, unknown> | null,
 ): Promise<{ ssl: SslInfo; source: ThreatSourceStatus }> {
   const checkedAt = new Date().toISOString();
-  const apiKey = Deno.env.get("APIVOID_API_KEY")?.trim();
-
-  if (apiKey) {
-    const host = normalizeApiVoidHost(domain) ?? domain;
-    const resp = await callApiVoidEndpoint<{
-      certificate?: {
-        found?: boolean;
-        debug_message?: string;
-        fingerprint_sha256?: string;
-        type?: string;
-        name_match?: boolean;
-        expired?: boolean;
-        revoked?: boolean;
-        valid?: boolean;
-        blacklisted?: boolean;
-        self_signed?: boolean;
-        details?: {
-          subject?: { common_name?: string; organization?: string; country?: string };
-          issuer?: { common_name?: string; organization?: string; country?: string };
-          validity?: {
-            days_left?: number;
-            valid_from?: string;
-            valid_to?: string;
-            valid_from_timestamp?: number;
-            valid_to_timestamp?: number;
-          };
-          signature?: { type?: string };
-          key?: { algorithm?: string; size?: number };
-          extensions?: { subject_alternative_name?: string; alternative_names?: string[] };
-        };
-      };
-    }>({
-      endpoint: "https://api.apivoid.com/v2/ssl-info",
-      provider: "APIVoid SSL Info",
-      apiKey,
-      payload: { host },
-      timeoutMs: 10000,
-      maxRetries: 1,
-    });
-
-    const cert = resp.data?.certificate;
-    if (resp.ok && cert && cert.found) {
-      const details = cert.details;
-      const validFrom = parseIsoOrTimestamp(details?.validity?.valid_from, details?.validity?.valid_from_timestamp);
-      const validTo = parseIsoOrTimestamp(details?.validity?.valid_to, details?.validity?.valid_to_timestamp);
-      const daysLeft = typeof details?.validity?.days_left === "number"
-        ? details.validity.days_left
-        : validTo
-        ? Math.floor((new Date(validTo).getTime() - Date.now()) / (1000 * 60 * 60 * 24))
-        : null;
-
-      const expired = typeof cert.expired === "boolean" ? cert.expired : (daysLeft !== null ? daysLeft < 0 : null);
-      const status: SslInfo["status"] = expired
-        ? "EXPIRED"
-        : cert.valid === false || cert.revoked === true || cert.name_match === false
-        ? "INVALID"
-        : "VALID";
-
-      let altNames: string[] | null = null;
-      if (Array.isArray(details?.extensions?.alternative_names)) {
-        altNames = details.extensions.alternative_names;
-      } else if (typeof details?.extensions?.subject_alternative_name === "string") {
-        altNames = details.extensions.subject_alternative_name
-          .split(",")
-          .map((s) => s.replace(/^DNS:/i, "").trim())
-          .filter(Boolean);
-      }
-
-      const ssl: SslInfo = {
-        status,
-        found: true,
-        source: "apivoid",
-        cert_type: cert.type ?? null,
-        issuer: details?.issuer
-          ? {
-              common_name: details.issuer.common_name ?? null,
-              organization: details.issuer.organization ?? null,
-              country: details.issuer.country ?? null,
-            }
-          : null,
-        subject: details?.subject
-          ? {
-              common_name: details.subject.common_name ?? null,
-              organization: details.subject.organization ?? null,
-              country: details.subject.country ?? null,
-            }
-          : null,
-        valid_from: validFrom,
-        valid_to: validTo,
-        days_left: daysLeft,
-        name_match: typeof cert.name_match === "boolean" ? cert.name_match : null,
-        self_signed: typeof cert.self_signed === "boolean" ? cert.self_signed : null,
-        expired,
-        revoked: typeof cert.revoked === "boolean" ? cert.revoked : null,
-        blacklisted: typeof cert.blacklisted === "boolean" ? cert.blacklisted : null,
-        alternative_names: altNames,
-        key_algorithm: details?.key?.algorithm ?? null,
-        key_size: typeof details?.key?.size === "number" ? details.key.size : null,
-        signature_type: details?.signature?.type ?? null,
-        fingerprint_sha256: cert.fingerprint_sha256 ?? null,
-        error: cert.debug_message || null,
-        checked_at: checkedAt,
-      };
-
-      return {
-        ssl,
-        source: {
-          name: "APIVoid SSL Info v2",
-          role: "SSL/TLS certificate",
-          status: "ok",
-          detail: `${ssl.status}${ssl.days_left !== null ? ` (${ssl.days_left}d remaining)` : ""}`,
-          checked_at: checkedAt,
-        },
-      };
-    }
-
-    // Confirmed absence: APIVoid SSL inspection succeeded and verified no certificate is issued
-    if (resp.ok && cert && cert.found === false) {
-      const ssl = emptySsl("UNAVAILABLE", "apivoid", null);
-      return {
-        ssl,
-        source: {
-          name: "APIVoid SSL Info v2",
-          role: "SSL/TLS certificate",
-          status: "not_found",
-          detail: "No SSL certificate issued",
-          checked_at: checkedAt,
-        },
-      };
-    }
-  }
 
   // Fallback 1: VirusTotal last_https_certificate if available
   if (vtCert) {
@@ -1114,7 +1119,7 @@ async function fetchSslInfo(
     };
   }
 
-  // Fallback 2: crt.sh certificate transparency logs (strict 4.5s budget)
+  // Fallback 2: crt.sh certificate transparency logs (strict 3.5s budget)
   const crtResp = await fetchJsonWithRetry<Array<{
     issuer_name?: string;
     common_name?: string;
@@ -1124,7 +1129,7 @@ async function fetchSslInfo(
   }>>(
     `https://crt.sh/?q=${encodeURIComponent(domain)}&output=json`,
     { headers: { "User-Agent": "DomainPulses/1.0" } },
-    { provider: "crt.sh", timeoutMs: 4500, maxRetries: 0 },
+    { provider: "crt.sh", timeoutMs: 3500, maxRetries: 0 },
   );
 
   if (crtResp.ok && Array.isArray(crtResp.data) && crtResp.data.length > 0) {
@@ -1350,12 +1355,12 @@ interface ApiVoidParked {
   httpStatus: number | null;
 }
 
-async function apiVoidParkedCheck(
-  domain: string,
+function finalizeApiVoidParkedCheck(
   builtin: ParkedResult,
   dns: DnsRecords,
   apiKey: string | undefined,
-): Promise<ApiVoidParked> {
+  prefetchedRes: Awaited<ReturnType<typeof fetchApiVoidParkedDomain>> | null,
+): ApiVoidParked {
   const dnsSnapshot = {
     A: dns.A,
     NS: dns.NS,
@@ -1364,7 +1369,7 @@ async function apiVoidParkedCheck(
   };
   const verifiedForSale = builtin.isForSale ? true : null;
 
-  if (!apiKey) {
+  if (!apiKey || !prefetchedRes) {
     return {
       status: "fallback",
       isParked: builtin.isParked,
@@ -1385,7 +1390,7 @@ async function apiVoidParkedCheck(
     };
   }
 
-  const res = await fetchApiVoidParkedDomain(apiKey, domain);
+  const res = prefetchedRes;
 
   if (!res.ok || res.parkedDomain === null) {
     // API errors must never become "Parked: No" — preserve null unless built-in positively flags parking
@@ -1484,7 +1489,7 @@ async function probeDomainLive(hostname: string): Promise<{ live: boolean; title
       method: "GET",
       redirect: "follow",
       headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" },
-      signal: AbortSignal.timeout(3000),
+      signal: AbortSignal.timeout(1800),
     });
     let title: string | null = null;
     let snippet: string | null = null;
@@ -1514,14 +1519,15 @@ async function detectBrandAbuse(
   if (isSubdomainOf(monitoredDomain, `${BRAND}.com`) || monitoredDomain === `${BRAND}.com`) return [];
   const alerts: AbuseCandidate[] = [];
 
+  const label = monitoredDomain.split(".")[0];
+  const distToBrand = editDistance(label, BRAND);
   const content = `${preview.title ?? ""} ${preview.og_title ?? ""} ${preview.html_snippet ?? ""}`.toLowerCase();
   const mentionsBrand = BRAND_KEYWORDS.some((kw) => content.includes(kw));
   if (mentionsBrand && !isSubdomainOf(monitoredDomain, "morningstar.com")) {
-    const dist = editDistance(monitoredDomain.split(".")[0], BRAND);
     alerts.push({
       matched_domain: monitoredDomain,
-      abuse_type: dist <= 4 ? "typosquatting" : "impersonation",
-      risk_severity: dist <= 2 ? "critical" : dist <= 4 ? "high" : "medium",
+      abuse_type: distToBrand <= 4 ? "typosquatting" : "impersonation",
+      risk_severity: distToBrand <= 2 ? "critical" : distToBrand <= 4 ? "high" : "medium",
       evidence: {
         keyword: "morningstar",
         page_title: preview.title,
@@ -1530,12 +1536,18 @@ async function detectBrandAbuse(
         registrar: whois.registrar,
         registration_date: whois.registration_date,
         content_snippet: preview.html_snippet?.slice(0, 300) ?? null,
-        edit_distance: dist,
+        edit_distance: distToBrand,
         morningstar_referenced: true,
         logo_reference: preview.favicon ?? preview.og_image,
         detection_kind: "content_match",
       },
     });
+  }
+
+  // Only probe the brand lookalike list when the inspected domain is related to or references the brand.
+  // Skipping 15 unrelated HTTPS probes removes ~3.2s of latency and 75 wasted sockets on bulk lookups.
+  if (!mentionsBrand && distToBrand > 5) {
+    return alerts;
   }
 
   const candidates = generateCandidates();
@@ -1546,7 +1558,7 @@ async function detectBrandAbuse(
   const probes = await Promise.race([
     probePromise,
     new Promise<Array<{ hostname: string; live: boolean; title: string | null; snippet: string | null }>>((resolve) =>
-      setTimeout(() => resolve([]), 3200)
+      setTimeout(() => resolve([]), 2000)
     ),
   ]);
 
@@ -1594,13 +1606,51 @@ async function detectBrandAbuse(
   return alerts;
 }
 
+const SITE_PREVIEW_MAX_BYTES = 200_000;
+const PRESERVED_SCREENSHOT_MAX_AGE_MS = 6 * 24 * 60 * 60 * 1000;
+
+async function readTextPrefix(resp: Response, maxBytes: number): Promise<string> {
+  if (!resp.body) {
+    return (await resp.text()).slice(0, maxBytes);
+  }
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  let received = 0;
+  let output = "";
+  try {
+    while (received < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done || !value) break;
+      const remaining = maxBytes - received;
+      const chunk = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+      received += chunk.byteLength;
+      output += decoder.decode(chunk, { stream: true });
+      if (value.byteLength >= remaining) break;
+    }
+    output += decoder.decode();
+  } finally {
+    try { await reader.cancel(); } catch { /* ignore */ }
+  }
+  return output;
+}
+
 async function fetchSitePreview(
   domain: string,
   url: string,
-  adminClient?: ReturnType<typeof createClient>,
-  userId?: string | null,
+  opts?: {
+    adminClient?: ReturnType<typeof createClient>;
+    userId?: string | null;
+    includeScreenshot?: boolean;
+    previousPreview?: SitePreview | null;
+  },
 ): Promise<SitePreview> {
   const inspectedAt = new Date().toISOString();
+  const prev = opts?.previousPreview ?? null;
+  const prevShotFresh = Boolean(
+    prev?.screenshot_url &&
+    prev?.inspected_at &&
+    Date.now() - new Date(prev.inspected_at).getTime() < PRESERVED_SCREENSHOT_MAX_AGE_MS,
+  );
   const result: SitePreview = {
     title: null,
     description: null,
@@ -1611,15 +1661,15 @@ async function fetchSitePreview(
     html_snippet: null,
     status_code: null,
     final_url: url,
-    screenshot_url: null,
-    inspected_at: inspectedAt,
+    screenshot_url: prevShotFresh ? (prev?.screenshot_url ?? null) : null,
+    inspected_at: prevShotFresh ? (prev?.inspected_at ?? inspectedAt) : inspectedAt,
     error: null,
   };
 
   try {
     const resp = await fetch(url, {
       method: "GET",
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(4500),
       redirect: "follow",
       headers: {
         "User-Agent":
@@ -1630,7 +1680,7 @@ async function fetchSitePreview(
 
     result.status_code = resp.status;
     let finalUrl = resp.url || url;
-    const html = await resp.text();
+    const html = await readTextPrefix(resp, SITE_PREVIEW_MAX_BYTES);
     const metaRefresh = html.match(/<meta\s+[^>]*http-equiv=["']refresh["'][^>]*content=["'][^"']*?url=([^"'\s>]+)/is);
     if (metaRefresh?.[1]) {
       try {
@@ -1665,16 +1715,18 @@ async function fetchSitePreview(
       .trim();
     result.html_snippet = stripped.slice(0, 1500);
 
-    // Capture actual website screenshot for Site Preview using ScreenshotOne when admin client is supplied
-    if (adminClient) {
+    // Screenshot capture is deferred out of the critical lookup path unless explicitly requested
+    // so WHOIS/DNS/SSL/reputation/parked lookups finish in seconds instead of blocking on a browser.
+    if (opts?.includeScreenshot && opts.adminClient) {
       try {
-        const shot = await captureIncidentScreenshot(adminClient, {
+        const shot = await captureIncidentScreenshot(opts.adminClient, {
           domainUrl: finalUrl,
           domainName: domain,
-          ownerId: userId ?? "site-preview",
+          ownerId: opts.userId ?? "site-preview",
           incidentRef: `PREVIEW-${domain.replace(/\./g, "-").toUpperCase()}`,
           targetHttpStatus: resp.status,
         });
+        result.inspected_at = inspectedAt;
         if (shot.signedUrl) {
           result.screenshot_url = shot.signedUrl;
         } else if (shot.error) {
@@ -1732,6 +1784,8 @@ Deno.serve(async (req: Request) => {
     const rawDomainName = normalizeApiVoidHost(rawDomainInput) ?? "";
     const domainUrl = typeof body?.domain_url === "string" ? body.domain_url.trim() : undefined;
     const forceRefresh = body?.force === true;
+    const includeScreenshot = body?.include_screenshot === true;
+    const screenshotOnly = body?.screenshot_only === true;
 
     if (!domainId || !rawDomainName || !isValidDomainName(rawDomainName)) {
       return jsonResponse({ error: "Valid domain_id and domain_name are required" }, 400);
@@ -1787,20 +1841,34 @@ Deno.serve(async (req: Request) => {
       : null;
 
     let supabase = adminClient;
-    let { data: domainRow, error: domainErr } = await supabase
-      .from("domains")
-      .select("id, user_id, reputation_badge, alert_email")
-      .eq("id", domainId)
-      .maybeSingle();
+    let [{ data: domainRow, error: domainErr }, { data: existingIntelRow }] = await Promise.all([
+      supabase
+        .from("domains")
+        .select("id, user_id, reputation_badge, alert_email")
+        .eq("id", domainId)
+        .maybeSingle(),
+      supabase
+        .from("domain_intel")
+        .select("*")
+        .eq("domain_id", domainId)
+        .maybeSingle(),
+    ]);
 
     if (domainErr && userClient) {
       console.warn("Admin client domains query failed, using caller client:", domainErr);
       supabase = userClient;
-      ({ data: domainRow, error: domainErr } = await supabase
-        .from("domains")
-        .select("id, user_id, reputation_badge, alert_email")
-        .eq("id", domainId)
-        .maybeSingle());
+      [{ data: domainRow, error: domainErr }, { data: existingIntelRow }] = await Promise.all([
+        supabase
+          .from("domains")
+          .select("id, user_id, reputation_badge, alert_email")
+          .eq("id", domainId)
+          .maybeSingle(),
+        supabase
+          .from("domain_intel")
+          .select("*")
+          .eq("domain_id", domainId)
+          .maybeSingle(),
+      ]);
     }
 
     if (domainErr) {
@@ -1826,11 +1894,57 @@ Deno.serve(async (req: Request) => {
     const vtKey = Deno.env.get("VIRUSTOTAL_API_KEY")?.trim();
     const apiVoidKey = Deno.env.get("APIVOID_API_KEY")?.trim();
 
-    const { data: existingIntelRow } = await supabase
-      .from("domain_intel")
-      .select("*")
-      .eq("domain_id", domainId)
-      .maybeSingle();
+    const existingPreview = (existingIntelRow as { site_preview?: SitePreview | null } | null)?.site_preview ?? null;
+
+    // On-demand Site Preview screenshot path (keeps standard domain lookups fast)
+    if (screenshotOnly) {
+      const targetUrl = existingPreview?.final_url || domainUrl || `https://${rawDomainName}`;
+      const shotCheckedAt = new Date().toISOString();
+      const updatedPreview: SitePreview = {
+        title: existingPreview?.title ?? null,
+        description: existingPreview?.description ?? null,
+        og_title: existingPreview?.og_title ?? null,
+        og_description: existingPreview?.og_description ?? null,
+        og_image: existingPreview?.og_image ?? null,
+        favicon: existingPreview?.favicon ?? `https://${rawDomainName}/favicon.ico`,
+        html_snippet: existingPreview?.html_snippet ?? null,
+        status_code: existingPreview?.status_code ?? null,
+        final_url: targetUrl,
+        screenshot_url: existingPreview?.screenshot_url ?? null,
+        inspected_at: shotCheckedAt,
+        error: null,
+      };
+
+      try {
+        const shot = await captureIncidentScreenshot(adminClient, {
+          domainUrl: targetUrl,
+          domainName: rawDomainName,
+          ownerId: callerUserId ?? typedDomain.user_id ?? "site-preview",
+          incidentRef: `PREVIEW-${rawDomainName.replace(/\./g, "-").toUpperCase()}`,
+          targetHttpStatus: existingPreview?.status_code ?? null,
+        });
+        if (shot.signedUrl) {
+          updatedPreview.screenshot_url = shot.signedUrl;
+        } else if (shot.error) {
+          updatedPreview.error = shot.error;
+        }
+      } catch (shotErr) {
+        updatedPreview.error = shotErr instanceof Error ? shotErr.message : String(shotErr);
+      }
+
+      if (existingIntelRow) {
+        await supabase
+          .from("domain_intel")
+          .update({ site_preview: updatedPreview as unknown as object })
+          .eq("domain_id", domainId);
+      }
+
+      return jsonResponse({
+        domain_id: domainId,
+        domain_name: rawDomainName,
+        site_preview: updatedPreview,
+      }, 200);
+    }
 
     interface StoredParkedCheck {
       source?: "apivoid" | "builtin";
@@ -1856,17 +1970,23 @@ Deno.serve(async (req: Request) => {
       const cached = existingIntelRow as Record<string, unknown>;
       const updatedMs = typeof cached.updated_at === "string" ? new Date(cached.updated_at).getTime() : 0;
       const cachedRep = cached.reputation as Reputation | null;
+      const cachedPreview = cached.site_preview as SitePreview | null;
+      const cachedRepOk =
+        cachedRep?.error === null ||
+        (!vtKey && cachedRep?.status === "unavailable");
       const cachedParkedOk = apiVoidKey
         ? previousParked?.source === "apivoid" &&
           !previousParked?.error &&
           typeof previousParked?.is_parked === "boolean"
         : !previousParked?.error && previousParked?.is_parked !== undefined;
+      const cachedShotOk = !includeScreenshot || Boolean(cachedPreview?.screenshot_url);
       const hasValidCache =
         Date.now() - updatedMs < CACHE_TTL_MS &&
         Boolean(cachedRep) &&
-        cachedRep?.error === null &&
+        cachedRepOk &&
         Boolean(cached.ssl_info) &&
-        cachedParkedOk;
+        cachedParkedOk &&
+        cachedShotOk;
 
       if (hasValidCache) {
         const derived = deriveClassification(cachedRep!);
@@ -1878,17 +1998,65 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    // Primary parallel lookups
-    const [rdapResult, dnsResult, vtResult, sitePreview] = await Promise.all([
-      fetchRDAP(rawDomainName),
-      fetchDNS(rawDomainName),
-      fetchVirusTotalReputation(rawDomainName, vtKey),
-      fetchSitePreview(
-        rawDomainName,
-        domainUrl ?? `https://${rawDomainName}`,
+    // Flattened parallel DAG: every independent network check starts at t=0,
+    // and dependent checks chain directly off the single upstream they need
+    // instead of waiting on unrelated slow stages.
+    const rdapPromise = fetchRDAP(rawDomainName);
+    const dnsPromise = fetchDNS(rawDomainName);
+    const vtPromise = fetchVirusTotalReputation(rawDomainName, vtKey);
+    const sitePreviewPromise = fetchSitePreview(
+      rawDomainName,
+      domainUrl ?? `https://${rawDomainName}`,
+      {
         adminClient,
-        callerUserId ?? typedDomain.user_id ?? null,
-      ),
+        userId: callerUserId ?? typedDomain.user_id ?? null,
+        includeScreenshot,
+        previousPreview: existingPreview,
+      },
+    );
+    const portScanPromise = scanPorts(rawDomainName);
+    const apiVoidParkedPromise = apiVoidKey
+      ? fetchApiVoidParkedDomain(apiVoidKey, rawDomainName, { timeoutMs: 6000, maxRetries: 1 })
+      : Promise.resolve(null);
+    const apiVoidSslPromise = apiVoidKey
+      ? fetchApiVoidSslInfo(rawDomainName, apiVoidKey)
+      : Promise.resolve(null);
+
+    const networkWhoisPromise = dnsPromise.then((d) => fetchNetworkWhois(d.records));
+    const ipRepPromise = dnsPromise.then((d) => fetchIpReputation(d.records.A[0] ?? d.records.AAAA[0] ?? null, vtKey));
+    const avRepFallbackPromise = vtPromise.then((v) =>
+      v.reputation.status !== "verified" && apiVoidKey
+        ? fetchApiVoidDomainReputationFallback(rawDomainName, apiVoidKey)
+        : Promise.resolve({ reputation: null, source: null }),
+    );
+    const sslPromise = apiVoidSslPromise.then(async (avSsl) => {
+      if (avSsl) return avSsl;
+      const vt = await vtPromise;
+      return resolveSslFallback(rawDomainName, vt.extra.lastHttpsCertificate);
+    });
+
+    const [
+      rdapResult,
+      dnsResult,
+      vtResult,
+      sitePreview,
+      serviceScan,
+      networkWhois,
+      ipRepResult,
+      avRepFallback,
+      sslResult,
+      prefetchedApiVoidParked,
+    ] = await Promise.all([
+      rdapPromise,
+      dnsPromise,
+      vtPromise,
+      sitePreviewPromise,
+      portScanPromise,
+      networkWhoisPromise,
+      ipRepPromise,
+      avRepFallbackPromise,
+      sslPromise,
+      apiVoidParkedPromise,
     ]);
 
     const whois = rdapResult.info;
@@ -1899,22 +2067,9 @@ Deno.serve(async (req: Request) => {
     let reputation = vtResult.reputation;
     const sources: ThreatSourceStatus[] = [rdapResult.source, dnsResult.source, vtResult.source];
 
-    // Network whois depends on resolved IP
-    const networkWhois = await fetchNetworkWhois(dns);
-    const resolvedIp = networkWhois.ip ?? dns.A[0] ?? dns.AAAA[0] ?? null;
     const builtinParked = detectParked(dns, sitePreview, whois);
-
-    // Run secondary checks in parallel (including APIVoid fallback if VT unverified & parked check)
-    const [avRepFallback, serviceScan, ipRepResult, sslResult, abuseCandidates, parkedCheck] = await Promise.all([
-      reputation.status !== "verified" && apiVoidKey
-        ? fetchApiVoidDomainReputationFallback(rawDomainName, apiVoidKey)
-        : Promise.resolve({ reputation: null, source: null }),
-      scanPorts(rawDomainName),
-      fetchIpReputation(resolvedIp, vtKey),
-      fetchSslInfo(rawDomainName, vtResult.extra.lastHttpsCertificate),
-      detectBrandAbuse(rawDomainName, whois, sitePreview),
-      apiVoidParkedCheck(rawDomainName, builtinParked, dns, apiVoidKey),
-    ]);
+    const abuseCandidates = await detectBrandAbuse(rawDomainName, whois, sitePreview);
+    const parkedCheck = finalizeApiVoidParkedCheck(builtinParked, dns, apiVoidKey, prefetchedApiVoidParked);
 
     if (avRepFallback.source) sources.push(avRepFallback.source);
     if (avRepFallback.reputation && avRepFallback.reputation.status === "verified") {
@@ -2141,12 +2296,6 @@ Deno.serve(async (req: Request) => {
       domainUpdate.ssl_expires_at = sslInfo.valid_to;
     }
 
-    const { error: domainUpdateError } = await supabase
-      .from("domains")
-      .update(domainUpdate)
-      .eq("id", domainId);
-    if (domainUpdateError) console.error("Domain update error:", domainUpdateError);
-
     const parkedIntel = preservePreviousApiVoid
       ? {
           source: "apivoid" as const,
@@ -2216,11 +2365,18 @@ Deno.serve(async (req: Request) => {
     };
 
     let savedRow: Record<string, unknown> | null = null;
-    const { data: upsertData, error: upsertError } = await supabase
-      .from("domain_intel")
-      .upsert(fullIntelData, { onConflict: "domain_id" })
-      .select()
-      .maybeSingle();
+    const [{ error: domainUpdateError }, { data: upsertData, error: upsertError }] = await Promise.all([
+      supabase
+        .from("domains")
+        .update(domainUpdate)
+        .eq("id", domainId),
+      supabase
+        .from("domain_intel")
+        .upsert(fullIntelData, { onConflict: "domain_id" })
+        .select()
+        .maybeSingle(),
+    ]);
+    if (domainUpdateError) console.error("Domain update error:", domainUpdateError);
 
     if (upsertError) {
       console.error("Upsert intel error:", upsertError);

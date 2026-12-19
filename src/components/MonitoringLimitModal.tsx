@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
   X,
-  LogIn,
   UserPlus,
   Sparkles,
   ArrowRight,
@@ -18,7 +17,7 @@ import {
   MAX_PAID_MONITORED_DOMAINS,
 } from '@/lib/domainLimit';
 
-export const ACCOUNT_TARGET_DOMAIN_LIMIT = MAX_PAID_MONITORED_DOMAINS;
+export const ACCOUNT_TARGET_DOMAIN_LIMIT = MAX_MONITORED_DOMAINS_PER_USER;
 
 interface MonitoringLimitModalProps {
   isAuthenticated: boolean;
@@ -147,13 +146,15 @@ export function MonitoringLimitModal({
               id="monitoring-limit-modal-title"
               className="mt-3 text-xl font-bold tracking-tight dark:text-white text-slate-900 sm:text-2xl"
             >
-              Monitoring Limit Reached
+              {isAuthenticated
+                ? 'Monitoring Limit Reached'
+                : 'One Account. Every Domain Protected.'}
             </h2>
 
             <p className="mt-2 max-w-md text-sm leading-relaxed dark:text-slate-300 text-slate-600">
               {isAuthenticated
                 ? `You've hit the ${effectiveLimit}-domain limit. Verify your free account for up to ${MAX_MONITORED_DOMAINS_PER_USER} domains, or upgrade to an active Paid plan for up to ${ACCOUNT_TARGET_DOMAIN_LIMIT} domains.`
-                : `Without an account or on unverified free access, you can monitor up to ${MAX_GUEST_OR_UNVERIFIED_DOMAINS} domains. Create and verify an account for up to ${MAX_MONITORED_DOMAINS_PER_USER} domains, or Paid for up to ${ACCOUNT_TARGET_DOMAIN_LIMIT} domains.`}
+                : 'Create a free account to monitor all your domains in one unified dashboard — complete with real-time email alerts, live outage screenshots, and full security intelligence.'}
             </p>
           </div>
 
@@ -187,7 +188,7 @@ export function MonitoringLimitModal({
               <div className="flex items-center justify-between gap-1 text-[11px] font-bold text-accent-700 dark:text-accent-300">
                 <span>{isAuthenticated ? 'Account / Paid' : 'With Account'}</span>
                 <span className="rounded bg-accent-500/20 px-1.5 py-0.5 text-[10px]">
-                  {effectiveLimit >= MAX_MONITORED_DOMAINS_PER_USER ? '5x' : '10 / 50'}
+                  {effectiveLimit >= MAX_MONITORED_DOMAINS_PER_USER ? '2x' : `${MAX_MONITORED_DOMAINS_PER_USER}`}
                 </span>
               </div>
               <div className="mt-2 h-2 overflow-hidden rounded-full bg-accent-500/20">
@@ -199,7 +200,7 @@ export function MonitoringLimitModal({
               <p className="mt-1.5 text-[11px] font-semibold text-accent-700 dark:text-accent-300 tabular-nums">
                 {effectiveLimit >= MAX_MONITORED_DOMAINS_PER_USER
                   ? `Up to ${ACCOUNT_TARGET_DOMAIN_LIMIT} domains`
-                  : `Account: ${MAX_MONITORED_DOMAINS_PER_USER} · Paid: ${ACCOUNT_TARGET_DOMAIN_LIMIT}`}
+                  : `Up to ${MAX_MONITORED_DOMAINS_PER_USER} domains`}
               </p>
             </div>
           </div>
@@ -280,28 +281,18 @@ export function MonitoringLimitModal({
                 onClick={onClose}
                 className="rounded-xl border dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-600 transition-colors hover:bg-slate-100"
               >
-                Close
+                {isAuthenticated ? 'Close' : 'Maybe Later'}
               </button>
 
               {!isAuthenticated ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={onSignIn}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 border-slate-300 bg-slate-50 px-4 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-100 dark:hover:bg-slate-700"
-                  >
-                    <LogIn className="h-4 w-4" />
-                    Sign In
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onSignUp}
-                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-primary-600 to-accent-600 px-5 py-2.5 text-sm font-bold text-white shadow-lg shadow-primary-900/30 transition-all hover:scale-[1.02] hover:from-primary-500 hover:to-accent-500 active:scale-[0.99]"
-                  >
-                    <UserPlus className="h-4 w-4" />
-                    Sign Up
-                  </button>
-                </>
+                <button
+                  type="button"
+                  onClick={onSignUp}
+                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-primary-600 to-accent-600 px-5 py-2.5 text-sm font-bold text-white shadow-lg shadow-primary-900/30 transition-all hover:scale-[1.02] hover:from-primary-500 hover:to-accent-500 active:scale-[0.99]"
+                >
+                  <UserPlus className="h-4 w-4" />
+                  Create Account
+                </button>
               ) : (
                 <button
                   type="button"

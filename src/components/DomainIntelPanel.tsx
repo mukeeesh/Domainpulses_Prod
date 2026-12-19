@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Loader2, RefreshCw, AlertCircle, FileText, Network, Server, Route,
   ShieldAlert, Eye, Building2, Calendar, Globe2, MapPin, Tag,
@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import type { Domain, DomainIntel, BrandAbuseAlert, BrandKeyword, BrandWatchDomain, BrandWatchRun } from '@/lib/supabase';
 import {
-  fetchDomainIntel, lookupDomainIntel, fetchBrandAbuseAlerts, getAlertEmail, setAlertEmail, sendTestAlertEmail,
+  fetchDomainIntel, getCachedDomainIntel, lookupDomainIntel, captureSitePreviewScreenshot, fetchBrandAbuseAlerts, getAlertEmail, setAlertEmail, sendTestAlertEmail,
   fetchBrandKeywords, addBrandKeyword, deleteBrandKeyword, fetchBrandWatchDomains, updateInvestigationStatus,
   fetchBrandWatchRuns, runBrandWatch, fetchDomains, addDomain, DuplicateDomainError, isDomainLimitError, MAX_MONITORED_DOMAINS_PER_USER, normalizeAndValidateBrandKeyword,
 } from '@/lib/api';
@@ -39,8 +39,8 @@ const TABS: Array<{ id: TabId; label: string; icon: typeof FileText }> = [
 ];
 
 export function DomainIntelPanel({ domain, defaultTab = 'whois', onIntelUpdated }: DomainIntelPanelProps) {
-  const [intel, setIntel] = useState<DomainIntel | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [intel, setIntel] = useState<DomainIntel | null>(() => getCachedDomainIntel(domain.id) ?? null);
+  const [loading, setLoading] = useState(() => getCachedDomainIntel(domain.id) === undefined);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<TabId>(defaultTab as TabId);
@@ -49,6 +49,12 @@ export function DomainIntelPanel({ domain, defaultTab = 'whois', onIntelUpdated 
 
   useEffect(() => {
     let active = true;
+    const cached = getCachedDomainIntel(domain.id);
+    if (cached !== undefined) {
+      setIntel(cached);
+      setLoading(false);
+      return () => { active = false; };
+    }
     (async () => {
       setLoading(true);
       setError(null);
@@ -165,9 +171,18 @@ export function DomainIntelPanel({ domain, defaultTab = 'whois', onIntelUpdated 
             {activeTab === 'watch' && <BrandWatchTab domain={domain} />}
             {activeTab === 'preview' && (
               <PreviewTab
+                domain={domain}
                 data={intel.site_preview}
                 domainName={domain.name}
                 domainUrl={domain.url}
+                onPreviewUpdated={(updatedPreview) => {
+                  setIntel((prev) => {
+                    if (!prev) return prev;
+                    const next = { ...prev, site_preview: updatedPreview };
+                    onIntelUpdated?.(domain.id, next);
+                    return next;
+                  });
+                }}
               />
             )}
           </>
@@ -926,16 +941,55 @@ function RepStat({ label, value, color, bg }: { label: string; value: number; co
 }
 
 function PreviewTab({
+  domain,
   data,
   domainName,
   domainUrl,
+  onPreviewUpdated,
 }: {
+  domain: Domain;
   data: DomainIntel['site_preview'];
   domainName: string;
   domainUrl?: string;
+  onPreviewUpdated?: (preview: NonNullable<DomainIntel['site_preview']>) => void;
 }) {
   const { timeZone } = useApp();
   const [fullScreen, setFullScreen] = useState(false);
+  const [capturing, setCapturing] = useState(false);
+  const [captureError, setCaptureError] = useState<string | null>(null);
+  const autoReqRef = useRef<string | null>(null);
+  const activeDomainIdRef = useRef(domain.id);
+  activeDomainIdRef.current = domain.id;
+
+  const handleCaptureScreenshot = async () => {
+    const targetId = domain.id;
+    setCapturing(true);
+    setCaptureError(null);
+    try {
+      const updated = await captureSitePreviewScreenshot(domain);
+      if (activeDomainIdRef.current !== targetId) return;
+      if (updated) {
+        onPreviewUpdated?.(updated);
+        if (!updated.screenshot_url && updated.error) {
+          setCaptureError(updated.error);
+        }
+      }
+    } catch (err) {
+      if (activeDomainIdRef.current !== targetId) return;
+      setCaptureError(err instanceof Error ? err.message : 'Screenshot capture failed');
+    } finally {
+      if (activeDomainIdRef.current === targetId) {
+        setCapturing(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!data || data.screenshot_url || data.error || capturing || autoReqRef.current === domain.id) return;
+    autoReqRef.current = domain.id;
+    void handleCaptureScreenshot();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [domain.id, data?.screenshot_url, data?.error]);
 
   if (!data) return <EmptyTab text="No site preview available. Run Domain Lookup or Refresh Intel to generate preview." />;
 
@@ -959,22 +1013,35 @@ function PreviewTab({
             </span>
           )}
         </div>
-        {displayImage && (
-          <button
-            type="button"
-            onClick={() => setFullScreen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-semibold text-slate-200 transition-colors hover:bg-slate-700 hover:text-white"
-          >
-            <Eye className="h-3.5 w-3.5" />
-            <span>View Full Screen</span>
-          </button>
-        )}
+        <div className="flex items-center gap-2">
+          {!data.screenshot_url && (
+            <button
+              type="button"
+              onClick={() => void handleCaptureScreenshot()}
+              disabled={capturing}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-semibold text-slate-200 transition-colors hover:bg-slate-700 hover:text-white disabled:opacity-50"
+            >
+              {capturing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+              <span>{capturing ? 'Capturing...' : 'Capture Screenshot'}</span>
+            </button>
+          )}
+          {displayImage && (
+            <button
+              type="button"
+              onClick={() => setFullScreen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-semibold text-slate-200 transition-colors hover:bg-slate-700 hover:text-white"
+            >
+              <Eye className="h-3.5 w-3.5" />
+              <span>View Full Screen</span>
+            </button>
+          )}
+        </div>
       </div>
 
-      {data.error && (
+      {(captureError || data.error) && (
         <div className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-300">
           <AlertCircle className="h-4 w-4 shrink-0" />
-          <span>{data.error}</span>
+          <span>{captureError || data.error}</span>
         </div>
       )}
 
@@ -990,7 +1057,9 @@ function PreviewTab({
           />
           <div className="absolute inset-x-0 bottom-0 flex items-center justify-between bg-gradient-to-t from-slate-950/95 via-slate-950/70 to-transparent p-3 text-xs text-slate-300">
             <span className="font-mono text-[11px] text-slate-400">
-              {inspectedTimestamp
+              {capturing
+                ? 'Refreshing live screenshot...'
+                : inspectedTimestamp
                 ? `Inspected ${formatTimestampShort(inspectedTimestamp, timeZone)} ${timeZone.id}`
                 : 'Current preview'}
             </span>
@@ -1001,8 +1070,17 @@ function PreviewTab({
         </div>
       ) : (
         <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-6 text-center text-xs text-slate-400">
-          <p>No preview screenshot captured yet for this domain.</p>
-          <p className="mt-1 text-slate-500">Click Refresh Intel to capture the live site preview.</p>
+          {capturing ? (
+            <div className="flex items-center justify-center gap-2 text-slate-300">
+              <Loader2 className="h-4 w-4 animate-spin text-primary-400" />
+              <span>Capturing live website screenshot...</span>
+            </div>
+          ) : (
+            <>
+              <p>No preview screenshot captured yet for this domain.</p>
+              <p className="mt-1 text-slate-500">Click Capture Screenshot to load the live site preview.</p>
+            </>
+          )}
         </div>
       )}
 

@@ -638,20 +638,49 @@ export async function addDomainsBulk(rawUrls: string[]): Promise<BulkAddResult> 
   return result;
 }
 
-export async function deleteDomain(id: string): Promise<void> {
-  const { data: { user } } = await supabase.auth.getUser();
-  const { data: target } = await supabase.from('domains').select('name').eq('id', id).maybeSingle();
-  const { error } = await supabase.from('domains').delete().eq('id', id);
-  if (error) throw error;
-  if (user && target?.name) {
-    await recordUserMonitoringActivity({
-      userId: user.id,
-      domainId: null,
-      domainName: target.name,
-      eventType: 'domain_removed',
-      title: `Domain removed from monitoring: ${target.name}`,
-    });
+export async function deleteDomains(ids: string[]): Promise<void> {
+  const uniqueIds = [...new Set(ids.filter(Boolean))];
+  if (uniqueIds.length === 0) return;
+
+  for (const id of uniqueIds) {
+    removeCachedDomainIntel(id);
   }
+
+  const { data: { session } } = await supabase.auth.getSession();
+  const userId = session?.user?.id ?? null;
+
+  const { data: deletedRows, error } = await supabase
+    .from('domains')
+    .delete()
+    .in('id', uniqueIds)
+    .select('id, name');
+  if (error) throw error;
+
+  if (userId && Array.isArray(deletedRows) && deletedRows.length > 0) {
+    const events = deletedRows
+      .filter((row): row is { id: string; name: string } => typeof row?.name === 'string' && row.name.length > 0)
+      .map((row) => ({
+        user_id: userId,
+        domain_id: null,
+        domain_name: row.name,
+        event_type: 'domain_removed',
+        title: `Domain removed from monitoring: ${row.name}`,
+      }));
+    if (events.length > 0) {
+      // Best-effort batched audit log — must never delay or fail domain deletion
+      void (async () => {
+        try {
+          await supabase.from('incident_events').insert(events);
+        } catch {
+          // Audit logging is non-blocking
+        }
+      })();
+    }
+  }
+}
+
+export async function deleteDomain(id: string): Promise<void> {
+  await deleteDomains([id]);
 }
 
 export async function updateDomainAlertEmail(domainId: string, alertEmail: string | null): Promise<Domain> {
@@ -901,18 +930,244 @@ export async function runChecks(domainId?: string): Promise<{ checked: number; u
   throw new Error('Unexpected response from check function');
 }
 
-export async function fetchDomainIntel(domainId: string): Promise<DomainIntel | null> {
-  const { data, error } = await supabase
-    .from('domain_intel')
-    .select('*')
-    .eq('domain_id', domainId)
-    .maybeSingle();
-  if (error) throw error;
-  return data as DomainIntel | null;
+export interface GuestCheckResult {
+  url: string;
+  name: string;
+  last_status: 'up' | 'down' | 'unknown';
+  last_status_code: number | null;
+  last_response_time_ms: number | null;
+  last_checked_at: string;
+  ssl_expires_at?: string | null;
+  reputation_badge?: 'CLEAN' | 'MALICIOUS' | 'SUSPICIOUS' | 'UNKNOWN' | null;
+  rep_harmless?: number | null;
+  rep_malicious?: number | null;
+  is_parked?: boolean | null;
+  is_for_sale?: boolean | null;
+  parked_reason?: string | null;
+  parked_checked_at?: string | null;
+  transport_availability?: 'REACHABLE' | 'UNREACHABLE' | 'UNKNOWN';
+  http_classification?: 'SUCCESS' | 'REDIRECT' | 'CLIENT_ERROR' | 'RATE_LIMITED' | 'SERVER_ERROR' | 'NO_HTTP_RESPONSE';
+  http_status_label?: 'UP' | 'REDIRECTED' | 'RESTRICTED' | 'DEGRADED' | 'RATE_LIMITED' | 'SERVER_ERROR' | 'DOWN' | 'SSL_ERROR' | 'UNKNOWN';
+  network_status?: 'ONLINE' | 'OFFLINE' | 'UNKNOWN';
+  last_error: string | null;
+}
+
+export async function runGuestChecks(
+  domains: Domain[],
+): Promise<{ checked: number; up: number; down: number; results: GuestCheckResult[] }> {
+  const limited = domains.slice(0, MAX_GUEST_OR_UNVERIFIED_DOMAINS);
+  const url = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/check-domains`;
+  const response = await fetchEdgeWithAuth(url, {
+    method: 'POST',
+    body: JSON.stringify({
+      guest: true,
+      urls: limited.map((d) => d.url || `https://${d.name}`),
+    }),
+    timeoutMs: 30000,
+  }, false, 1);
+  if (!response.ok) {
+    throw new Error(await parseEdgeError(response, 'Guest check failed'));
+  }
+  const json = await response.json();
+  if (json && Array.isArray(json.results)) {
+    return {
+      checked: typeof json.checked === 'number' ? json.checked : json.results.length,
+      up: typeof json.up === 'number' ? json.up : 0,
+      down: typeof json.down === 'number' ? json.down : 0,
+      results: json.results as GuestCheckResult[],
+    };
+  }
+  throw new Error('Unexpected response from guest check function');
+}
+
+const INTEL_CACHE_TTL_MS = 2 * 60 * 1000;
+const INTEL_MISS_CACHE_TTL_MS = 20 * 1000;
+const SIGNED_URL_CACHE_TTL_MS = 45 * 60 * 1000;
+
+interface CacheEntry<T> {
+  value: T;
+  expiresAt: number;
+}
+
+const intelMemoryCache = new Map<string, CacheEntry<DomainIntel | null>>();
+const inflightIntelFetches = new Map<string, Promise<DomainIntel | null>>();
+const signedUrlCache = new Map<string, CacheEntry<string>>();
+const inflightSignedUrlFetches = new Map<string, Promise<string | null>>();
+const inflightPreviewShots = new Map<string, Promise<DomainIntel['site_preview'] | null>>();
+let cachedAuthUserId: string | null = null;
+let cacheEpoch = 0;
+
+export function clearDomainIntelCache(): void {
+  cacheEpoch++;
+  intelMemoryCache.clear();
+  inflightIntelFetches.clear();
+  signedUrlCache.clear();
+  inflightSignedUrlFetches.clear();
+  inflightPreviewShots.clear();
+}
+
+if (typeof window !== 'undefined') {
+  try {
+    supabase.auth.onAuthStateChange((event, session) => {
+      const nextUserId = session?.user?.id ?? null;
+      if (event === 'SIGNED_OUT' || (cachedAuthUserId !== null && cachedAuthUserId !== nextUserId)) {
+        clearDomainIntelCache();
+      }
+      cachedAuthUserId = nextUserId;
+    });
+  } catch {
+    // Ignore listener registration errors in restricted environments
+  }
+}
+
+export function getCachedDomainIntel(domainId: string): DomainIntel | null | undefined {
+  const entry = intelMemoryCache.get(domainId);
+  if (!entry) return undefined;
+  if (Date.now() > entry.expiresAt) {
+    intelMemoryCache.delete(domainId);
+    return undefined;
+  }
+  return entry.value;
+}
+
+export function setCachedDomainIntel(domainId: string, intel: DomainIntel | null): void {
+  intelMemoryCache.set(domainId, {
+    value: intel,
+    expiresAt: Date.now() + (intel ? INTEL_CACHE_TTL_MS : INTEL_MISS_CACHE_TTL_MS),
+  });
+}
+
+export function removeCachedDomainIntel(domainId: string): void {
+  intelMemoryCache.delete(domainId);
+  inflightIntelFetches.delete(domainId);
+}
+
+export function getCachedSignedUrl(path: string): string | null {
+  const trimmed = path.trim();
+  if (!trimmed) return null;
+  const entry = signedUrlCache.get(trimmed);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    signedUrlCache.delete(trimmed);
+    return null;
+  }
+  return entry.value;
+}
+
+export async function fetchDomainIntel(
+  domainId: string,
+  options: { skipCache?: boolean } = {},
+): Promise<DomainIntel | null> {
+  if (!options.skipCache) {
+    const cached = getCachedDomainIntel(domainId);
+    if (cached !== undefined) return cached;
+  }
+
+  const inflight = inflightIntelFetches.get(domainId);
+  if (inflight) return inflight;
+
+  const epoch = cacheEpoch;
+  const task = (async () => {
+    const { data, error } = await supabase
+      .from('domain_intel')
+      .select('*')
+      .eq('domain_id', domainId)
+      .maybeSingle();
+    if (error) throw error;
+    const result = (data as DomainIntel | null) ?? null;
+    if (epoch === cacheEpoch) setCachedDomainIntel(domainId, result);
+    return result;
+  })();
+
+  inflightIntelFetches.set(domainId, task);
+  try {
+    return await task;
+  } finally {
+    if (inflightIntelFetches.get(domainId) === task) {
+      inflightIntelFetches.delete(domainId);
+    }
+  }
+}
+
+export async function fetchDomainIntelBatch(
+  domainIds: string[],
+  options: { skipCache?: boolean } = {},
+): Promise<Map<string, DomainIntel | null>> {
+  const uniqueIds = [...new Set(domainIds.filter(Boolean))];
+  const result = new Map<string, DomainIntel | null>();
+  if (uniqueIds.length === 0) return result;
+
+  const idsToFetch: string[] = [];
+  const waitingPromises: Array<Promise<void>> = [];
+
+  for (const id of uniqueIds) {
+    if (!options.skipCache) {
+      const cached = getCachedDomainIntel(id);
+      if (cached !== undefined) {
+        result.set(id, cached);
+        continue;
+      }
+    }
+    const inflight = inflightIntelFetches.get(id);
+    if (inflight) {
+      waitingPromises.push(
+        inflight.then((row) => {
+          result.set(id, row);
+        }),
+      );
+      continue;
+    }
+    idsToFetch.push(id);
+  }
+
+  if (idsToFetch.length > 0) {
+    const epoch = cacheEpoch;
+    const batchPromise = (async () => {
+      const { data, error } = await supabase
+        .from('domain_intel')
+        .select('*')
+        .in('domain_id', idsToFetch);
+      if (error) throw error;
+      const byDomain = new Map<string, DomainIntel>();
+      for (const row of (data ?? []) as DomainIntel[]) {
+        byDomain.set(row.domain_id, row);
+      }
+      if (epoch === cacheEpoch) {
+        for (const id of idsToFetch) {
+          const intel = byDomain.get(id) ?? null;
+          setCachedDomainIntel(id, intel);
+        }
+      }
+      return byDomain;
+    })();
+
+    for (const id of idsToFetch) {
+      const perIdPromise = batchPromise.then((map) => map.get(id) ?? null);
+      inflightIntelFetches.set(id, perIdPromise);
+      perIdPromise
+        .finally(() => {
+          if (inflightIntelFetches.get(id) === perIdPromise) {
+            inflightIntelFetches.delete(id);
+          }
+        })
+        .catch(() => { /* surfaced via batchPromise */ });
+    }
+
+    const fetchedMap = await batchPromise;
+    for (const id of idsToFetch) {
+      result.set(id, fetchedMap.get(id) ?? null);
+    }
+  }
+
+  if (waitingPromises.length > 0) {
+    await Promise.allSettled(waitingPromises);
+  }
+
+  return result;
 }
 
 const inflightIntelLookups = new Map<string, Promise<DomainIntel>>();
-const MAX_CONCURRENT_LOOKUPS = 2;
+const MAX_CONCURRENT_LOOKUPS = 5;
 let activeLookups = 0;
 const pendingLookupQueue: Array<() => void> = [];
 
@@ -938,12 +1193,13 @@ function scheduleQueuedLookup<T>(fn: () => Promise<T>): Promise<T> {
 
 export async function lookupDomainIntel(
   domain: Domain,
-  options: { force?: boolean } = {},
+  options: { force?: boolean; includeScreenshot?: boolean } = {},
 ): Promise<DomainIntel> {
-  const key = `${domain.id}:${options.force ? 'force' : 'normal'}`;
+  const key = `${domain.id}:${options.force ? 'force' : 'normal'}:${options.includeScreenshot ? 'shot' : 'fast'}`;
   const existing = inflightIntelLookups.get(key);
   if (existing) return existing;
 
+  const epoch = cacheEpoch;
   const task = scheduleQueuedLookup(async () => {
     const url = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/domain-lookup`;
     let response: Response;
@@ -955,9 +1211,10 @@ export async function lookupDomainIntel(
           domain_name: domain.name,
           domain_url: domain.url,
           force: options.force === true,
+          include_screenshot: options.includeScreenshot === true,
         }),
-        timeoutMs: 60000,
-      }, true, 2);
+        timeoutMs: 30000,
+      }, true, 1);
     } catch (err) {
       if (err instanceof Error && err.name === 'TimeoutError') {
         throw new Error('External intelligence lookup timed out. Click Retry.');
@@ -972,13 +1229,15 @@ export async function lookupDomainIntel(
     if (json?.error && !json?.whois && !json?.reputation) {
       throw new Error(String(json.error));
     }
-    return {
+    const intel = {
       ...json,
       id: json.id ?? domain.id,
       domain_id: json.domain_id ?? domain.id,
       domain_name: json.domain_name ?? domain.name,
       updated_at: json.updated_at ?? new Date().toISOString(),
     } as DomainIntel;
+    if (epoch === cacheEpoch) setCachedDomainIntel(domain.id, intel);
+    return intel;
   });
 
   inflightIntelLookups.set(key, task);
@@ -986,6 +1245,48 @@ export async function lookupDomainIntel(
     return await task;
   } finally {
     inflightIntelLookups.delete(key);
+  }
+}
+
+export async function captureSitePreviewScreenshot(
+  domain: Domain,
+): Promise<DomainIntel['site_preview'] | null> {
+  const existing = inflightPreviewShots.get(domain.id);
+  if (existing) return existing;
+
+  const epoch = cacheEpoch;
+  const task = (async () => {
+    const url = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/domain-lookup`;
+    const response = await fetchEdgeWithAuth(url, {
+      method: 'POST',
+      body: JSON.stringify({
+        domain_id: domain.id,
+        domain_name: domain.name,
+        domain_url: domain.url,
+        screenshot_only: true,
+      }),
+      timeoutMs: 45000,
+    }, true, 0);
+
+    if (!response.ok) {
+      throw new Error(await parseEdgeError(response, 'Screenshot capture failed'));
+    }
+    const json = await response.json() as { site_preview?: DomainIntel['site_preview'] };
+    const updatedPreview = json.site_preview ?? null;
+    if (updatedPreview && epoch === cacheEpoch) {
+      const cached = getCachedDomainIntel(domain.id);
+      if (cached) {
+        setCachedDomainIntel(domain.id, { ...cached, site_preview: updatedPreview });
+      }
+    }
+    return updatedPreview;
+  })();
+
+  inflightPreviewShots.set(domain.id, task);
+  try {
+    return await task;
+  } finally {
+    inflightPreviewShots.delete(domain.id);
   }
 }
 
@@ -1162,11 +1463,106 @@ export async function fetchIncidentEvents(incidentId?: string, allUsers = false)
 export async function getIncidentScreenshotSignedUrl(path: string): Promise<string | null> {
   const trimmed = path.trim();
   if (!trimmed) return null;
-  const { data, error } = await supabase.storage
-    .from('incident-screenshots')
-    .createSignedUrl(trimmed, 3600);
-  if (error) return null;
-  return data?.signedUrl ?? null;
+  const cached = getCachedSignedUrl(trimmed);
+  if (cached) return cached;
+
+  const inflight = inflightSignedUrlFetches.get(trimmed);
+  if (inflight) return inflight;
+
+  const epoch = cacheEpoch;
+  const task = (async () => {
+    const { data, error } = await supabase.storage
+      .from('incident-screenshots')
+      .createSignedUrl(trimmed, 3600);
+    if (error || !data?.signedUrl) return null;
+    if (epoch === cacheEpoch) {
+      signedUrlCache.set(trimmed, {
+        value: data.signedUrl,
+        expiresAt: Date.now() + SIGNED_URL_CACHE_TTL_MS,
+      });
+    }
+    return data.signedUrl;
+  })();
+
+  inflightSignedUrlFetches.set(trimmed, task);
+  try {
+    return await task;
+  } finally {
+    if (inflightSignedUrlFetches.get(trimmed) === task) {
+      inflightSignedUrlFetches.delete(trimmed);
+    }
+  }
+}
+
+export async function getIncidentScreenshotSignedUrlsBatch(
+  paths: string[],
+): Promise<Map<string, string | null>> {
+  const uniquePaths = [...new Set(paths.map((p) => p.trim()).filter(Boolean))];
+  const result = new Map<string, string | null>();
+  if (uniquePaths.length === 0) return result;
+
+  const toFetch: string[] = [];
+  const waiting: Array<Promise<void>> = [];
+
+  for (const p of uniquePaths) {
+    const cached = getCachedSignedUrl(p);
+    if (cached) {
+      result.set(p, cached);
+      continue;
+    }
+    const inflight = inflightSignedUrlFetches.get(p);
+    if (inflight) {
+      waiting.push(inflight.then((u) => { result.set(p, u); }));
+      continue;
+    }
+    toFetch.push(p);
+  }
+
+  if (toFetch.length > 0) {
+    const epoch = cacheEpoch;
+    const batchPromise = (async () => {
+      const { data, error } = await supabase.storage
+        .from('incident-screenshots')
+        .createSignedUrls(toFetch, 3600);
+      const urlMap = new Map<string, string | null>();
+      if (error || !Array.isArray(data)) return urlMap;
+      const expiresAt = Date.now() + SIGNED_URL_CACHE_TTL_MS;
+      for (const item of data) {
+        const key = typeof item.path === 'string' ? item.path.trim() : '';
+        const signed = typeof item.signedUrl === 'string' ? item.signedUrl : null;
+        if (key && signed) {
+          if (epoch === cacheEpoch) {
+            signedUrlCache.set(key, { value: signed, expiresAt });
+          }
+          urlMap.set(key, signed);
+        }
+      }
+      return urlMap;
+    })();
+
+    for (const p of toFetch) {
+      const perPath = batchPromise.then((map) => map.get(p) ?? null);
+      inflightSignedUrlFetches.set(p, perPath);
+      perPath
+        .finally(() => {
+          if (inflightSignedUrlFetches.get(p) === perPath) {
+            inflightSignedUrlFetches.delete(p);
+          }
+        })
+        .catch(() => { /* ignore */ });
+    }
+
+    const fetched = await batchPromise;
+    for (const p of toFetch) {
+      result.set(p, fetched.get(p) ?? null);
+    }
+  }
+
+  if (waiting.length > 0) {
+    await Promise.allSettled(waiting);
+  }
+
+  return result;
 }
 
 // ---------- Profiles / membership (admin) ----------

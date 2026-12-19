@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { MoreVertical, Clock, Zap, ShieldCheck, ExternalLink, Building2, Calendar, ShieldAlert, ChevronDown, ChevronUp, Loader2, RefreshCw, ShieldOff, X, Tag, AlertTriangle, Camera, Eye, Wifi, WifiOff } from 'lucide-react';
 import type { Domain, DomainIntel } from '@/lib/supabase';
-import { fetchDomainIntel, getIncidentScreenshotSignedUrl, lookupDomainIntel } from '@/lib/api';
+import { fetchDomainIntel, getCachedDomainIntel, getCachedSignedUrl, getIncidentScreenshotSignedUrl, lookupDomainIntel } from '@/lib/api';
 import { formatRelativeTime, formatResponseTime, formatTimestampShort } from '@/lib/format';
 import { deriveSslDisplayState } from '@/lib/sslDisplay';
 import { deriveDomainMonitorPresentation, getHttpStatusBadgeStyle } from '@/lib/domainStatus';
@@ -19,20 +19,30 @@ interface DomainCardProps {
   onIntelUpdated?: (domainId: string, intel: DomainIntel) => void;
   selected?: boolean;
   onCheck?: (id: string, checked: boolean) => void;
+  onOpenAuth?: (mode?: 'login' | 'signup') => void;
+  onRename?: (id: string, newName: string) => void;
 }
 
-export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdated, selected = false, onCheck }: DomainCardProps) {
+export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdated, selected = false, onCheck, onOpenAuth, onRename }: DomainCardProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [showParkedModal, setShowParkedModal] = useState(false);
   const [showRepModal, setShowRepModal] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [intel, setIntel] = useState<DomainIntel | null>(null);
+  const [intel, setIntel] = useState<DomainIntel | null>(() => getCachedDomainIntel(domain.id) ?? null);
   const [intelLoading, setIntelLoading] = useState(false);
   const [intelError, setIntelError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
-  const [recoveryShotUrl, setRecoveryShotUrl] = useState<string | null>(null);
-  const [outageShotUrl, setOutageShotUrl] = useState<string | null>(null);
-  const [fallbackShotUrl, setFallbackShotUrl] = useState<string | null>(null);
+  const [recoveryShotUrl, setRecoveryShotUrl] = useState<string | null>(() =>
+    domain.recovery_screenshot_path ? getCachedSignedUrl(domain.recovery_screenshot_path) : null,
+  );
+  const [outageShotUrl, setOutageShotUrl] = useState<string | null>(() =>
+    domain.outage_screenshot_path ? getCachedSignedUrl(domain.outage_screenshot_path) : null,
+  );
+  const [fallbackShotUrl, setFallbackShotUrl] = useState<string | null>(() =>
+    !domain.recovery_screenshot_path && !domain.outage_screenshot_path && domain.latest_screenshot_path
+      ? getCachedSignedUrl(domain.latest_screenshot_path)
+      : null,
+  );
   const [previewShot, setPreviewShot] = useState<{
     url: string;
     label: string;
@@ -76,7 +86,7 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
             /APIVoid error 404/i.test(data.parked_check?.error ?? '')
           ),
         );
-        if (((!data && isNewlyAdded) || isStaleLegacyIntel) && !autoLoadedRef.current) {
+        if (((!data && isNewlyAdded) || isStaleLegacyIntel) && !autoLoadedRef.current && !target.id.startsWith('guest-')) {
           setIntelLoading(true);
           try {
             const fresh = await lookupDomainIntel(target, { force: isStaleLegacyIntel });
@@ -130,6 +140,7 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
   }, [domain.id, domain.recovery_screenshot_path, domain.outage_screenshot_path, domain.latest_screenshot_path]);
 
   const executeIntelLookup = async (force = true) => {
+    if (domain.id.startsWith('guest-')) return;
     setIntelLoading(true);
     setIntelError(null);
     try {
@@ -146,7 +157,7 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
 
   const runIntelLookup = async (e: React.MouseEvent) => {
     e.stopPropagation();
-    await executeIntelLookup(true);
+    await executeIntelLookup(Boolean(intel || intelError));
   };
 
   const repBadge = deriveReputationBadge(intel, domain.reputation_badge, intelLoading || refreshing);
@@ -166,6 +177,7 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
   const parkedReasonText = parkedInfo?.reason ?? domain.parked_reason;
   const showForSale =
     parkedInfo?.is_for_sale === true ||
+    (domain as Domain & { is_for_sale?: boolean | null }).is_for_sale === true ||
     /for sale|marketplace|dan\.com|afternic|sedo|hugedomains/i.test(parkedReasonText ?? '');
   // A flagged parked/for-sale domain stays flagged even if the page answers HTTP 200 —
   // parking servers happily serve HTTP 200 for "this domain is for sale" pages.
@@ -207,12 +219,58 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
               <h3 className="break-words font-semibold leading-snug text-white" title={domain.name}>{domain.name}</h3>
-              {(repBadge === 'CLEAN' || repBadge === 'MALICIOUS' || repBadge === 'SUSPICIOUS') && (
-                <ReputationBadgeBadge
-                  badge={repBadge}
-                  size="sm"
-                  onClick={() => setShowRepModal(true)}
-                />
+              {domain.id.startsWith('guest-') ? (
+                domain.reputation_badge === 'CLEAN' || domain.reputation_badge === 'MALICIOUS' || domain.reputation_badge === 'SUSPICIOUS' ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenAuth?.('signup');
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 text-[10px] font-medium transition-opacity hover:opacity-90"
+                    title="Create a free account for full threat & reputation report"
+                  >
+                    {typeof (domain as Domain & { rep_harmless?: number | null }).rep_harmless === 'number' && (
+                      <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-emerald-400 ring-1 ring-emerald-500/30">
+                        clean {(domain as Domain & { rep_harmless?: number | null }).rep_harmless}
+                      </span>
+                    )}
+                    {typeof (domain as Domain & { rep_malicious?: number | null }).rep_malicious === 'number' &&
+                      ((domain as Domain & { rep_malicious?: number | null }).rep_malicious ?? 0) > 0 && (
+                        <span className="rounded-md bg-red-500/15 px-1.5 py-0.5 text-red-400 ring-1 ring-red-500/30">
+                          malicious {(domain as Domain & { rep_malicious?: number | null }).rep_malicious}
+                        </span>
+                      )}
+                  </button>
+                ) : null
+              ) : (
+                intel?.reputation ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setShowRepModal(true);
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 text-[10px] font-medium transition-opacity hover:opacity-90"
+                  >
+                    <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-emerald-400 ring-1 ring-emerald-500/30">
+                      clean {intel.reputation.harmless ?? 0}
+                    </span>
+                    {(intel.reputation.malicious ?? 0) > 0 && (
+                      <span className="rounded-md bg-red-500/15 px-1.5 py-0.5 text-red-400 ring-1 ring-red-500/30">
+                        malicious {intel.reputation.malicious}
+                      </span>
+                    )}
+                  </button>
+                ) : (
+                  (repBadge === 'CLEAN' || repBadge === 'MALICIOUS' || repBadge === 'SUSPICIOUS') && (
+                    <ReputationBadgeBadge
+                      badge={repBadge}
+                      size="sm"
+                      onClick={() => setShowRepModal(true)}
+                    />
+                  )
+                )
               )}
               {showParked && (
                 <button
@@ -287,6 +345,22 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
                 >
                   <ExternalLink className="h-3.5 w-3.5" /> Visit site
                 </a>
+                {onRename && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      const entered = window.prompt('Rename domain:', domain.name);
+                      const cleaned = (entered ?? '').replace(/^https?:\/\//i, '').replace(/\/.*$/, '').trim().toLowerCase();
+                      if (cleaned && cleaned !== domain.name.toLowerCase()) {
+                        onRename(domain.id, cleaned);
+                      }
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-slate-300 hover:bg-slate-800"
+                  >
+                    Rename domain
+                  </button>
+                )}
                 <button
                   onClick={(e) => {
                     e.stopPropagation();
@@ -700,12 +774,12 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
       {/* Uniform Live Domain State Viewer frame when no captured screenshot exists yet */}
       {!recoveryShotUrl && !outageShotUrl && !fallbackShotUrl && (
         <div
-          className={`mt-2.5 group/shot relative h-28 overflow-hidden rounded-xl border bg-slate-950/80 ${
+          className={`mt-2.5 group/shot relative h-24 overflow-hidden rounded-xl border bg-slate-50 dark:bg-slate-950/80 ${
             monitor.isOffline
               ? 'border-error-500/30'
               : monitor.isHealthy
               ? 'border-accent-500/30'
-              : 'border-slate-700/60'
+              : 'border-slate-300 dark:border-slate-700/60'
           }`}
         >
           <div
@@ -723,10 +797,10 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
                 <div
                   className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${
                     monitor.isOffline
-                      ? 'border-error-500/35 bg-error-500/15 text-error-300'
+                      ? 'border-error-500/35 bg-error-500/15 text-error-600 dark:text-error-300'
                       : monitor.isHealthy
-                      ? 'border-accent-500/35 bg-accent-500/15 text-accent-300'
-                      : 'border-slate-700 bg-slate-900 text-slate-300'
+                      ? 'border-accent-500/35 bg-accent-500/15 text-accent-600 dark:text-accent-300'
+                      : 'border-slate-300 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
                   }`}
                 >
                   {monitor.isOffline ? (
@@ -736,10 +810,10 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
                   )}
                 </div>
                 <div className="min-w-0">
-                  <p className="truncate font-mono text-[11px] font-semibold text-slate-100">
+                  <p className="truncate font-mono text-[11px] font-semibold text-slate-900 dark:text-slate-100">
                     {domain.url}
                   </p>
-                  <p className="truncate text-[10px] text-slate-400">
+                  <p className="truncate text-[10px] text-slate-500 dark:text-slate-400">
                     Awaiting screenshot evidence — live state tracked every 30m
                   </p>
                 </div>
@@ -747,30 +821,30 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
               <span
                 className={`shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase ${
                   monitor.isOffline
-                    ? 'bg-error-500/20 text-error-300'
+                    ? 'bg-error-500/15 text-error-700 dark:bg-error-500/20 dark:text-error-300'
                     : monitor.isHealthy
-                    ? 'bg-accent-500/20 text-accent-300'
-                    : 'bg-slate-800 text-slate-300'
+                    ? 'bg-accent-500/15 text-accent-700 dark:bg-accent-500/20 dark:text-accent-300'
+                    : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
                 }`}
               >
                 {domain.last_status_code !== null ? `HTTP ${domain.last_status_code}` : monitor.networkStatus}
               </span>
             </div>
 
-            <div className="flex items-center justify-between gap-2 text-[10px] text-slate-200">
+            <div className="flex items-center justify-between gap-2 text-[10px] text-slate-700 dark:text-slate-200">
               <div className="min-w-0">
                 <span
                   className={`block truncate font-semibold uppercase tracking-wide ${
                     monitor.isOffline
-                      ? 'text-error-300'
+                      ? 'text-error-600 dark:text-error-300'
                       : monitor.isHealthy
-                      ? 'text-accent-300'
-                      : 'text-slate-300'
+                      ? 'text-accent-600 dark:text-accent-300'
+                      : 'text-slate-600 dark:text-slate-300'
                   }`}
                 >
                   Live Domain State · {monitor.label}
                 </span>
-                <span className="block truncate font-mono text-[9px] text-slate-400">
+                <span className="block truncate font-mono text-[9px] text-slate-500 dark:text-slate-400">
                   {domain.last_checked_at
                     ? formatTimestampShort(domain.last_checked_at, timeZone)
                     : 'Not checked yet'}
@@ -785,12 +859,12 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={(e) => e.stopPropagation()}
-                  className="inline-flex items-center gap-1 rounded bg-slate-800/90 px-1.5 py-0.5 text-[10px] font-semibold text-slate-200 hover:bg-slate-700"
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 shadow-sm transition-colors hover:border-primary-400 hover:bg-primary-50 hover:text-primary-700 dark:border-slate-700 dark:bg-slate-800/90 dark:text-slate-200 dark:hover:bg-slate-700"
                 >
                   Open Live Site
                   <ExternalLink className="h-2.5 w-2.5" />
                 </a>
-                <span className="inline-flex items-center gap-1 text-primary-300" title="View domain details">
+                <span className="inline-flex items-center gap-1 text-primary-600 dark:text-primary-300" title="View domain details">
                   <Eye className="h-3 w-3" />
                 </span>
               </div>
@@ -801,27 +875,47 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
 
       {/* Compact WHOIS + reputation strip */}
       <div className="mt-3 border-t border-slate-800/50 pt-3">
-        {!intel && !intelLoading && !intelError && (
+        {domain.id.startsWith('guest-') ? (
           <button
             type="button"
-            onClick={runIntelLookup}
-            className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-slate-800/50 py-2 text-xs font-medium text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-200"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (onOpenAuth) {
+                onOpenAuth('signup');
+              } else {
+                onClick();
+              }
+            }}
+            className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-primary-500/25 bg-primary-500/10 py-2 text-xs font-medium text-primary-300 transition-colors hover:border-primary-500/40 hover:bg-primary-500/20 hover:text-white"
           >
             <Building2 className="h-3.5 w-3.5" />
-            Load domain info
+            Create free account for full domain intel
           </button>
-        )}
-        {intelError && !intelLoading && (
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-error-500/20 bg-error-500/10 px-3 py-2 text-xs text-error-400">
-            <span className="truncate" title={intelError}>Intel scan failed: {intelError}</span>
-            <button type="button" onClick={runIntelLookup} className="shrink-0 font-semibold hover:underline">Retry</button>
-          </div>
-        )}
-        {intelLoading && (
-          <div className="flex items-center justify-center gap-1.5 py-2 text-xs text-slate-500">
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            Gathering intelligence...
-          </div>
+        ) : (
+          <>
+            {!intel && !intelLoading && !intelError && (
+              <button
+                type="button"
+                onClick={runIntelLookup}
+                className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-slate-800/50 py-2 text-xs font-medium text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-200"
+              >
+                <Building2 className="h-3.5 w-3.5" />
+                Load domain info
+              </button>
+            )}
+            {intelError && !intelLoading && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-error-500/20 bg-error-500/10 px-3 py-2 text-xs text-error-400">
+                <span className="truncate" title={intelError}>Intel scan failed: {intelError}</span>
+                <button type="button" onClick={runIntelLookup} className="shrink-0 font-semibold hover:underline">Retry</button>
+              </div>
+            )}
+            {intelLoading && (
+              <div className="flex items-center justify-center gap-1.5 py-2 text-xs text-slate-500">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                Gathering intelligence...
+              </div>
+            )}
+          </>
         )}
         {intel && !intelLoading && (
           <>

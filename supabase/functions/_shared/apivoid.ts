@@ -550,6 +550,7 @@ export async function fetchApiVoidAccountInfo(apiKey: string): Promise<ApiVoidAc
 export async function fetchApiVoidParkedDomain(
   apiKey: string,
   rawDomain: string,
+  options?: { timeoutMs?: number; maxRetries?: number },
 ): Promise<ApiVoidParkedParsed> {
   const endpoint = "https://api.apivoid.com/v2/parked-domain";
   const host = normalizeApiVoidHost(rawDomain);
@@ -585,8 +586,8 @@ export async function fetchApiVoidParkedDomain(
     provider: "APIVoid Parked Domain",
     apiKey,
     payload: { host },
-    timeoutMs: 10000,
-    maxRetries: 1,
+    timeoutMs: options?.timeoutMs ?? 10000,
+    maxRetries: options?.maxRetries ?? 1,
   });
 
   if (!resp.ok || !resp.data) {

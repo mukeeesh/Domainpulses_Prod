@@ -787,7 +787,7 @@ export function AdminMonitoringTree({ onOpenUser, onOpenDomain }: AdminMonitorin
                             <div
                               className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
                                 isPaid
-                                  ? 'border border-gold-500/45 bg-gold-100 text-gold-700 dark:bg-gold-950/70 dark:text-gold-300'
+                                  ? 'border border-emerald-500/45 bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300'
                                   : 'bg-primary-500/10 text-primary-500'
                               }`}
                             >
@@ -805,7 +805,7 @@ export function AdminMonitoringTree({ onOpenUser, onOpenDomain }: AdminMonitorin
                                 <span
                                   className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
                                     isPaid
-                                      ? 'border border-gold-500/40 bg-gold-100 text-gold-800 dark:bg-gold-900/50 dark:text-gold-200'
+                                      ? 'border border-emerald-500/40 bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200'
                                       : subState === 'EXPIRED'
                                       ? 'bg-error-500/15 text-error-600 dark:text-error-400'
                                       : 'bg-slate-500/15 text-slate-600 dark:text-slate-300'
@@ -814,7 +814,7 @@ export function AdminMonitoringTree({ onOpenUser, onOpenDomain }: AdminMonitorin
                                   {subLabel}
                                 </span>
                                 {u.role === 'admin' && (
-                                  <span className="rounded bg-primary-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-primary-600 dark:text-primary-400">
+                                  <span className="rounded border border-gold-500/45 bg-gold-100 px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wider text-gold-800 dark:bg-gold-900/50 dark:text-gold-200">
                                     admin
                                   </span>
                                 )}

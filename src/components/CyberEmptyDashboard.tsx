@@ -20,6 +20,7 @@ interface CyberEmptyDashboardProps {
   domainLimit: number;
   onPrimaryAction: () => void;
   onSecondaryAction?: () => void;
+  onAddSingleDomain?: () => void;
 }
 
 const CAPABILITY_MODULES = [
@@ -127,6 +128,7 @@ export function CyberEmptyDashboard({
   domainLimit,
   onPrimaryAction,
   onSecondaryAction,
+  onAddSingleDomain,
 }: CyberEmptyDashboardProps) {
   return (
     <section
@@ -160,9 +162,9 @@ export function CyberEmptyDashboard({
       <span aria-hidden="true" className="pointer-events-none absolute bottom-3 left-3 h-4 w-4 border-b-2 border-l-2 border-accent-500/50 dark:border-accent-400/55" />
       <span aria-hidden="true" className="pointer-events-none absolute bottom-3 right-3 h-4 w-4 border-b-2 border-r-2 border-gold-500/50 dark:border-gold-400/55" />
 
-      <div className="relative p-5 sm:p-7 lg:p-8">
+      <div className="relative p-4 sm:p-5 lg:p-5">
         {/* Hero panel */}
-        <div className="grid items-center gap-6 lg:grid-cols-[1fr_auto] lg:gap-10">
+        <div className="grid items-center gap-4 lg:grid-cols-[1fr_auto] lg:gap-8">
           <div className="min-w-0">
             {/* Telemetry status badges */}
             <div className="flex flex-wrap items-center gap-2">
@@ -205,14 +207,14 @@ export function CyberEmptyDashboard({
             </p>
 
             {/* Primary CTAs */}
-            <div className="mt-6 flex flex-wrap items-center gap-3">
+            <div className="mt-4 flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
                 onClick={onPrimaryAction}
                 className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-primary-600 to-primary-500 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-primary-600/25 ring-1 ring-primary-400/30 transition-all hover:-translate-y-0.5 hover:from-primary-500 hover:to-primary-400 hover:shadow-primary-500/35"
               >
                 {guest ? <LogIn className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
-                <span>{guest ? 'Get Started' : 'Add Your First Domain'}</span>
+                <span>{guest ? 'Get Started Adding Domain' : 'Add Your First Domain'}</span>
               </button>
 
               {guest && onSecondaryAction && (
@@ -339,7 +341,7 @@ export function CyberEmptyDashboard({
         </div>
 
         {/* 3-Step Activation Pipeline */}
-        <div className="mt-6 grid gap-3 md:grid-cols-3">
+        <div className="mt-4 grid gap-2.5 md:grid-cols-3">
           {DEPLOY_STEPS.map((item, idx) => (
             <div
               key={item.step}
@@ -367,7 +369,7 @@ export function CyberEmptyDashboard({
         </div>
 
         {/* Security telemetry strip */}
-        <div className="mt-6 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/90 pt-4 font-mono text-[10px] uppercase tracking-wider text-slate-500 dark:border-slate-800/90 dark:text-slate-400">
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/90 pt-3 font-mono text-[10px] uppercase tracking-wider text-slate-500 dark:border-slate-800/90 dark:text-slate-400">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
             <span>Isolation: RLS + Email OTP</span>
             <span className="hidden sm:inline text-slate-300 dark:text-slate-700">•</span>

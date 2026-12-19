@@ -15,6 +15,7 @@ try {
     path.join(repoRoot, 'tests', 'admin.and.auth.test.tsx'),
     path.join(repoRoot, 'tests', 'domain-limit.test.tsx'),
     path.join(repoRoot, 'tests', 'screenshot.dp025.test.ts'),
+    path.join(repoRoot, 'tests', 'lookup.optimization.test.ts'),
   ];
 
   const outFiles = [];

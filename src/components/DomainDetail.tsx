@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { X, Trash2, ExternalLink, Clock, Server, ShieldCheck, Activity, Bug, Loader2, RefreshCw, FileSpreadsheet, FileText as FileTextIcon, ShieldOff, Tag, Mail, CheckCircle2, AlertCircle, Wifi, WifiOff, Camera, SlidersHorizontal, Lock } from 'lucide-react';
 import type { Domain, Check, CveFinding, CveScanRun, DomainIntel } from '@/lib/supabase';
-import { fetchDomainChecks, fetchCveFindings, fetchCveScanRuns, scanCves, type CveScanResult, fetchDomainIntel, lookupDomainIntel, updateDomainAlertEmail, updateDomainMonitorConfig, getAlertEmail, sendTestAlertEmail, getIncidentScreenshotSignedUrl, userFacingError } from '@/lib/api';
+import { fetchDomainChecks, fetchCveFindings, fetchCveScanRuns, scanCves, type CveScanResult, fetchDomainIntel, getCachedDomainIntel, getCachedSignedUrl, lookupDomainIntel, updateDomainAlertEmail, updateDomainMonitorConfig, getAlertEmail, sendTestAlertEmail, getIncidentScreenshotSignedUrl, userFacingError } from '@/lib/api';
 import { buildCveRows, rowsToCsv, rowsToXlsx, downloadFile } from '@/lib/cveExport';
 import { DomainIntelPanel } from '@/components/DomainIntelPanel';
 import { ReputationBadgeBadge, ReputationReportModal } from '@/components/ReputationBadge';
@@ -20,6 +20,7 @@ interface DomainDetailProps {
   onDomainUpdated?: (domain: Domain) => void;
   alertsLocked?: boolean;
   onUpgradeLimit?: () => void;
+  onOpenAuth?: (mode?: 'login' | 'signup') => void;
 }
 
 export function DomainDetail({
@@ -30,7 +31,9 @@ export function DomainDetail({
   onDomainUpdated,
   alertsLocked = false,
   onUpgradeLimit,
+  onOpenAuth,
 }: DomainDetailProps) {
+  const isGuestDomain = domain.id.startsWith('guest-');
   const [checks, setChecks] = useState<Check[]>([]);
   const [loading, setLoading] = useState(true);
   const [cves, setCves] = useState<CveFinding[]>([]);
@@ -43,7 +46,7 @@ export function DomainDetail({
   const [cveSeverityFilter, setCveSeverityFilter] = useState<'ALL' | 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW'>('ALL');
   const [cveDateFilter, setCveDateFilter] = useState<'all' | '30d' | '90d' | '365d'>('all');
   const [cveViewFilter, setCveViewFilter] = useState<'all' | 'recent' | 'stored' | 'kev'>('all');
-  const [headerIntel, setHeaderIntel] = useState<DomainIntel | null>(null);
+  const [headerIntel, setHeaderIntel] = useState<DomainIntel | null>(() => getCachedDomainIntel(domain.id) ?? null);
   const [repScanning, setRepScanning] = useState(false);
   const [repScanError, setRepScanError] = useState<string | null>(null);
   const [showRepModal, setShowRepModal] = useState(false);
@@ -53,7 +56,9 @@ export function DomainDetail({
   const [emailSaved, setEmailSaved] = useState(false);
   const [emailDirty, setEmailDirty] = useState(false);
   const [emailAck, setEmailAck] = useState<{ ok: boolean; text: string } | null>(null);
-  const [latestShotUrl, setLatestShotUrl] = useState<string | null>(null);
+  const [latestShotUrl, setLatestShotUrl] = useState<string | null>(() =>
+    domain.latest_screenshot_path ? getCachedSignedUrl(domain.latest_screenshot_path) : null,
+  );
   const [showMonitorCfg, setShowMonitorCfg] = useState(false);
   const [healthCheckUrlDraft, setHealthCheckUrlDraft] = useState(domain.health_check_url ?? '');
   const [customHeadersDraft, setCustomHeadersDraft] = useState(() =>
@@ -1086,13 +1091,60 @@ export function DomainDetail({
 
           {/* Domain Intelligence Panel */}
           <div className="mt-6">
-            <DomainIntelPanel
-              domain={domain}
-              onIntelUpdated={(id, data) => {
-                setHeaderIntel(data);
-                onIntelUpdated?.(id, data);
-              }}
-            />
+            {isGuestDomain ? (
+              <div className="overflow-hidden rounded-xl border border-primary-500/30 bg-gradient-to-br from-slate-900 via-slate-900/95 to-primary-950/30 p-6 shadow-lg">
+                <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex items-start gap-4">
+                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-primary-500/30 bg-primary-500/10 text-primary-400">
+                      <Lock className="h-5 w-5" />
+                    </div>
+                    <div>
+                      <h3 className="text-base font-semibold text-white">
+                        Create a Free Account to Unlock Full Domain Intelligence
+                      </h3>
+                      <p className="mt-1 max-w-2xl text-sm leading-relaxed text-slate-300">
+                        You are viewing a guest preview of <span className="font-medium text-white">{domain.name}</span>. To access comprehensive security data, historical monitoring, and deep technical diagnostics, create a free DomainPulses account.
+                      </p>
+                      <div className="mt-3 flex flex-wrap gap-2 text-xs text-slate-300">
+                        {['CVE & NVD Scans', 'WHOIS Records', 'SSL/TLS Certificates', 'DNS & Network', 'Port Scan', 'Traceroute', 'Reputation & Threat Intel', 'Brand Abuse Watch', 'Site Preview'].map((item) => (
+                          <span
+                            key={item}
+                            className="inline-flex items-center gap-1 rounded-full border border-slate-700/80 bg-slate-800/70 px-2.5 py-1 text-[11px] font-medium text-slate-200"
+                          >
+                            <CheckCircle2 className="h-3 w-3 text-emerald-400" />
+                            {item}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 flex-col gap-2 sm:items-end">
+                    <button
+                      type="button"
+                      onClick={() => onOpenAuth?.('signup')}
+                      className="inline-flex items-center justify-center gap-2 rounded-lg bg-primary-600 px-4 py-2.5 text-sm font-semibold text-white shadow-md shadow-primary-600/20 transition-colors hover:bg-primary-500"
+                    >
+                      Create Free Account
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenAuth?.('login')}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-700 px-4 py-2 text-xs font-medium text-slate-300 transition-colors hover:bg-slate-800 hover:text-white"
+                    >
+                      Already have an account? Sign In
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <DomainIntelPanel
+                domain={domain}
+                onIntelUpdated={(id, data) => {
+                  setHeaderIntel(data);
+                  onIntelUpdated?.(id, data);
+                }}
+              />
+            )}
           </div>
         </div>
       </div>

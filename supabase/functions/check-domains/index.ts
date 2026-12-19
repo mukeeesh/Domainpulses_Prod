@@ -734,11 +734,288 @@ Deno.serve(async (req: Request) => {
     const anonKey = req.headers.get("apikey")?.trim() || Deno.env.get("SUPABASE_ANON_KEY") || "";
     const adminClient = createClient(supabaseUrl, serviceRoleKey);
 
-    let reqBody: { domain_id?: string; trigger?: string } = {};
+    let reqBody: { domain_id?: string; trigger?: string; guest?: boolean; urls?: string[] } = {};
     try {
       const raw = await req.text();
-      if (raw) reqBody = JSON.parse(raw) as { domain_id?: string; trigger?: string };
+      if (raw) reqBody = JSON.parse(raw) as { domain_id?: string; trigger?: string; guest?: boolean; urls?: string[] };
     } catch { /* empty body is allowed */ }
+
+    // Guest mode: allow unauthenticated reachability checks for up to 5 domains (no DB writes)
+    if (reqBody.guest === true && Array.isArray(reqBody.urls)) {
+      const guestUrls = reqBody.urls
+        .map((u) => String(u ?? "").trim())
+        .filter(Boolean)
+        .slice(0, 5);
+      const nowIso = new Date().toISOString();
+      const vtApiKey = Deno.env.get("VIRUSTOTAL_API_KEY") || "";
+      const apiVoidKey = (Deno.env.get("APIVOID_API_KEY") || "").trim();
+      const results = await Promise.all(
+        guestUrls.map(async (rawUrl) => {
+          const targetUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+          const hostname = targetUrl.replace(/^https?:\/\//i, "").replace(/\/.*$/, "").toLowerCase();
+          const start = Date.now();
+
+          // Parallel: HTTP reachability + SSL expiry (APIVoid v2 -> crt.sh fallback) + Reputation (APIVoid v2 -> VirusTotal fallback)
+          const sslPromise = (async (): Promise<string | null> => {
+            if (apiVoidKey) {
+              try {
+                const av = await fetch("https://api.apivoid.com/v2/ssl-info", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json", "X-API-Key": apiVoidKey },
+                  body: JSON.stringify({ host: hostname }),
+                  signal: AbortSignal.timeout(3500),
+                });
+                if (av.ok) {
+                  const json = await av.json() as {
+                    certificate?: { details?: { validity?: { valid_to?: string } } };
+                  };
+                  const validTo = json?.certificate?.details?.validity?.valid_to;
+                  if (validTo) {
+                    const ms = Date.parse(validTo);
+                    if (Number.isFinite(ms)) return new Date(ms).toISOString();
+                  }
+                }
+              } catch { /* fall through to crt.sh */ }
+            }
+            try {
+              const r = await fetch(`https://crt.sh/?q=${encodeURIComponent(hostname)}&output=json`, {
+                signal: AbortSignal.timeout(3000),
+              });
+              if (!r.ok) return null;
+              const rows = await r.json() as Array<{ not_after?: string }>;
+              if (!Array.isArray(rows) || rows.length === 0) return null;
+              let latest: string | null = null;
+              let latestMs = 0;
+              for (const row of rows) {
+                if (!row?.not_after) continue;
+                const ms = Date.parse(row.not_after);
+                if (Number.isFinite(ms) && ms > latestMs) {
+                  latestMs = ms;
+                  latest = new Date(ms).toISOString();
+                }
+              }
+              return latest;
+            } catch {
+              return null;
+            }
+          })();
+
+          const repPromise = (async (): Promise<{
+            badge: "CLEAN" | "MALICIOUS" | "SUSPICIOUS" | "UNKNOWN";
+            harmless: number | null;
+            malicious: number | null;
+          }> => {
+            if (vtApiKey) {
+              try {
+                const r = await fetch(`https://www.virustotal.com/api/v3/domains/${encodeURIComponent(hostname)}`, {
+                  headers: { "x-apikey": vtApiKey },
+                  signal: AbortSignal.timeout(3500),
+                });
+                if (r.ok) {
+                  const data = await r.json() as {
+                    data?: { attributes?: { last_analysis_stats?: { harmless?: number; malicious?: number; suspicious?: number } } };
+                  };
+                  const stats = data?.data?.attributes?.last_analysis_stats;
+                  if (stats) {
+                    const harmless = Number(stats.harmless ?? 0);
+                    const malicious = Number(stats.malicious ?? 0);
+                    const suspicious = Number(stats.suspicious ?? 0);
+                    const badge = malicious > 0 ? "MALICIOUS" : suspicious > 0 ? "SUSPICIOUS" : "CLEAN";
+                    return { badge, harmless, malicious };
+                  }
+                }
+              } catch { /* fall through to APIVoid */ }
+            }
+            if (apiVoidKey) {
+              try {
+                const av = await fetch("https://api.apivoid.com/v2/domain-reputation", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json", "X-API-Key": apiVoidKey },
+                  body: JSON.stringify({ host: hostname }),
+                  signal: AbortSignal.timeout(3500),
+                });
+                if (av.ok) {
+                  const json = await av.json() as {
+                    blacklists?: { detections?: number; engines_count?: number };
+                    risk_score?: { result?: number };
+                  };
+                  const detections = Number(json?.blacklists?.detections ?? 0);
+                  const engines = Number(json?.blacklists?.engines_count ?? 0);
+                  const risk = Number(json?.risk_score?.result ?? 0);
+                  const badge = detections > 0 || risk >= 70
+                    ? "MALICIOUS"
+                    : risk >= 30
+                    ? "SUSPICIOUS"
+                    : "CLEAN";
+                  return {
+                    badge,
+                    harmless: Math.max(0, engines - detections),
+                    malicious: detections,
+                  };
+                }
+              } catch { /* ignore */ }
+            }
+            return { badge: "UNKNOWN", harmless: null, malicious: null };
+          })();
+
+          const parkedPromise = (async (): Promise<{
+            is_parked: boolean;
+            is_for_sale: boolean;
+            parked_reason: string | null;
+          }> => {
+            if (!apiVoidKey) return { is_parked: false, is_for_sale: false, parked_reason: null };
+            try {
+              const av = await fetch("https://api.apivoid.com/v2/parked-domain", {
+                method: "POST",
+                headers: { "Content-Type": "application/json", "X-API-Key": apiVoidKey },
+                body: JSON.stringify({ host: hostname }),
+                signal: AbortSignal.timeout(3000),
+              });
+              if (!av.ok) return { is_parked: false, is_for_sale: false, parked_reason: null };
+              const json = await av.json() as {
+                parked_domain?: boolean;
+                for_sale?: boolean;
+                data?: { parked_domain?: boolean; for_sale?: boolean };
+              };
+              const isParked = json?.parked_domain === true || json?.data?.parked_domain === true;
+              const isForSale = json?.for_sale === true || json?.data?.for_sale === true;
+              const reason = isForSale
+                ? "Domain listed for sale"
+                : isParked
+                  ? "Parked domain"
+                  : null;
+              return { is_parked: isParked, is_for_sale: isForSale, parked_reason: reason };
+            } catch {
+              return { is_parked: false, is_for_sale: false, parked_reason: null };
+            }
+          })();
+
+          const [sslExpiresAt, rep, parked] = await Promise.all([sslPromise, repPromise, parkedPromise]);
+
+          const browserHeaders = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+          };
+
+          const fetchWithFallback = async (): Promise<Response> => {
+            try {
+              return await fetch(targetUrl, {
+                method: "GET",
+                headers: browserHeaders,
+                redirect: "follow",
+                signal: AbortSignal.timeout(5000),
+              });
+            } catch (firstErr) {
+              if (!/^https:\/\/www\./i.test(targetUrl) && /^https:\/\//i.test(targetUrl)) {
+                const wwwUrl = targetUrl.replace(/^https:\/\//i, "https://www.");
+                return await fetch(wwwUrl, {
+                  method: "GET",
+                  headers: browserHeaders,
+                  redirect: "follow",
+                  signal: AbortSignal.timeout(4000),
+                });
+              }
+              throw firstErr;
+            }
+          };
+
+          try {
+            const resp = await fetchWithFallback();
+            const ms = Date.now() - start;
+            const statusCode = resp.status;
+            // Any HTTP response < 500 means the host is reachable (401/403/405/429 are WAF/auth gates, not offline)
+            const isUp = statusCode >= 200 && statusCode < 500;
+            // Detect "for sale" / marketplace / actual parking wording from HTML body
+            let detectedForSale = parked.is_for_sale;
+            let detectedParkedBody = false;
+            let finalParkedReason: string | null = null;
+            let bodyLength = 0;
+            try {
+              const bodyText = await resp.text();
+              bodyLength = bodyText.length;
+              const bodySnippet = bodyText.slice(0, 16000);
+              if (
+                /domain\s+(is\s+)?for\s+sale|buy\s+this\s+domain|make\s+an\s+offer|inquire\s+about\s+this\s+domain|dan\.com|afternic|sedo\.com|hugedomains|godaddy\.com\/domainsearch|sav\.com|bodis\.com|squadhelp|brandbucket/i.test(
+                  bodySnippet,
+                ) ||
+                /dan\.com|afternic|sedo|hugedomains|bodis/i.test(resp.url || "")
+              ) {
+                detectedForSale = true;
+                finalParkedReason = "Domain listed for sale";
+              }
+              if (
+                /parked\s+free|this\s+domain\s+is\s+parked|sedoparking|parkingcrew|bodis\.com|domain\s+parking|courtesy\s+of\s+godaddy/i.test(
+                  bodySnippet,
+                )
+              ) {
+                detectedParkedBody = true;
+                if (!finalParkedReason) finalParkedReason = "Parked domain";
+              }
+            } catch { /* ignore body read errors */ }
+
+            // Only trust APIVoid's parked flag when the response is small or confirms parking/for-sale.
+            // Prevents false positives on full live web apps like morningstar.cn (HTTP 200).
+            const isActuallyParked = detectedForSale || detectedParkedBody || (parked.is_parked && bodyLength > 0 && bodyLength < 6000);
+            if (isActuallyParked && !finalParkedReason) {
+              finalParkedReason = parked.parked_reason ?? "Parked domain";
+            }
+
+            return {
+              url: targetUrl,
+              name: hostname,
+              last_status: isUp ? "up" : "down",
+              last_status_code: statusCode,
+              last_response_time_ms: ms,
+              last_checked_at: nowIso,
+              ssl_expires_at: sslExpiresAt,
+              reputation_badge: rep.badge,
+              rep_harmless: rep.harmless,
+              rep_malicious: rep.malicious,
+              is_parked: isActuallyParked,
+              is_for_sale: detectedForSale,
+              parked_reason: isActuallyParked ? finalParkedReason : null,
+              parked_checked_at: nowIso,
+              transport_availability: "REACHABLE",
+              http_classification: statusCode >= 500 ? "SERVER_ERROR" : statusCode >= 400 ? "CLIENT_ERROR" : statusCode >= 300 ? "REDIRECT" : "SUCCESS",
+              http_status_label: statusCode >= 500 ? "SERVER_ERROR" : statusCode === 429 ? "RATE_LIMITED" : statusCode >= 400 ? "RESTRICTED" : statusCode >= 300 ? "REDIRECTED" : "UP",
+              network_status: "ONLINE",
+              last_error: isUp ? null : `HTTP ${statusCode}`,
+            };
+          } catch (err) {
+            const ms = Date.now() - start;
+            return {
+              url: targetUrl,
+              name: hostname,
+              last_status: "down",
+              last_status_code: null,
+              last_response_time_ms: ms,
+              last_checked_at: nowIso,
+              ssl_expires_at: sslExpiresAt,
+              reputation_badge: rep.badge,
+              rep_harmless: rep.harmless,
+              rep_malicious: rep.malicious,
+              // Never mark an unreachable / timed-out / geo-blocked host as parked
+              is_parked: false,
+              is_for_sale: false,
+              parked_reason: null,
+              parked_checked_at: nowIso,
+              transport_availability: "UNREACHABLE",
+              http_classification: "NO_HTTP_RESPONSE",
+              http_status_label: "DOWN",
+              network_status: "OFFLINE",
+              last_error: err instanceof Error ? err.message : "Connection failed",
+            };
+          }
+        }),
+      );
+      const up = results.filter((r) => r.last_status === "up").length;
+      const down = results.length - up;
+      return new Response(
+        JSON.stringify({ checked: results.length, up, down, guest: true, results }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
+    }
 
     const authHeader = req.headers.get("Authorization") ?? "";
     const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";

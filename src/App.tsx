@@ -4,10 +4,10 @@ import {
   Sun, Moon, Clock, Layers, PanelLeftClose, PanelLeftOpen, Settings,
   Trash2, FileSpreadsheet, FileText as FileTextIcon,
   LogOut, LogIn, Shield, TicketCheck, Info, Activity, ChevronDown, Bell, Building2, CheckCircle2 as VerifiedIcon,
-  Crown, Download, Lock,
+  Crown, Download, Lock, X,
 } from 'lucide-react';
 import { supabase, type Domain, type DomainIntel } from '@/lib/supabase';
-import { fetchDomains, deleteDomain, toggleDomain, runChecks, addDomainsBulk, runBulkDomainLookups, fetchCveFindings, fetchDomainIntel, fetchMonitoringIncidents, fetchEmailAlerts, fetchBrandAbuseAlerts, lookupDomainIntel, getEffectiveDomainLimit, type BulkAddResult } from '@/lib/api';
+import { fetchDomains, deleteDomains, removeCachedDomainIntel, toggleDomain, runChecks, runGuestChecks, addDomainsBulk, runBulkDomainLookups, fetchCveFindings, fetchDomainIntelBatch, getIncidentScreenshotSignedUrlsBatch, fetchMonitoringIncidents, fetchEmailAlerts, fetchBrandAbuseAlerts, lookupDomainIntel, getEffectiveDomainLimit, userFacingError, type BulkAddResult, type GuestCheckResult } from '@/lib/api';
 import { isEmailAlertsLockedByDomainLimit, MAX_GUEST_OR_UNVERIFIED_DOMAINS } from '@/lib/domainLimit';
 import { isActivePaidProfile, getMembershipBadgeLabel } from '@/lib/membership';
 import { buildCveRows, rowsToCsv, rowsToXlsx, downloadFile } from '@/lib/cveExport';
@@ -315,9 +315,14 @@ function Shell({
               <span className="font-sans text-sm font-bold tracking-tight dark:text-white text-slate-900 sm:text-base">
                 DomainPulses
               </span>
-              <span className="mt-0.5 flex items-center gap-1 font-sans text-[10px] font-medium tracking-[0.02em] text-slate-500 dark:text-slate-400 sm:text-[11px]">
-                <Clock className="h-2.5 w-2.5 shrink-0 text-primary-500/80 dark:text-primary-400/80 sm:h-3 sm:w-3" />
-                <span>Auto-checks every 30 min</span>
+              <span className="mt-0.5 flex items-center gap-1.5 font-mono text-[10px] font-medium tracking-[0.06em] sm:text-[11px]">
+                <span className="relative flex h-2 w-2 shrink-0">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                  <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.9)]" />
+                </span>
+                <span className="animate-pulse bg-gradient-to-r from-cyan-400 via-primary-400 to-emerald-400 bg-clip-text font-semibold text-transparent">
+                  Monitoring the pulses of your domains every 30 mins
+                </span>
               </span>
             </div>
           </button>
@@ -344,20 +349,65 @@ function Shell({
             <NavBtn active={route.page === 'tickets'} onClick={() => nav('tickets')} icon={<TicketCheck className="h-3.5 w-3.5" />}>Support</NavBtn>
             <NavBtn active={route.page === 'about'} onClick={() => nav('about')} icon={<Info className="h-3.5 w-3.5" />}>About</NavBtn>
             {isAdmin && (
-              <NavBtn active={route.page === 'admin'} onClick={() => nav('admin')} icon={<Shield className="h-3.5 w-3.5" />}>Admin</NavBtn>
+              <NavBtn
+                active={route.page === 'admin'}
+                onClick={() => nav('admin')}
+                icon={
+                  <svg
+                    className="h-4 w-4 shrink-0"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    aria-hidden="true"
+                  >
+                    <defs>
+                      <linearGradient id="dp-admin-grad" x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stopColor="#fde047" />
+                        <stop offset="50%" stopColor="#f59e0b" />
+                        <stop offset="100%" stopColor="#d97706" />
+                      </linearGradient>
+                    </defs>
+                    <path
+                      d="M12 2L4 5.5v5.5c0 5.2 3.4 9.9 8 11 4.6-1.1 8-5.8 8-11V5.5L12 2z"
+                      fill="url(#dp-admin-grad)"
+                      fillOpacity="0.18"
+                      stroke="url(#dp-admin-grad)"
+                      strokeWidth="1.8"
+                      strokeLinejoin="round"
+                    />
+                    <path
+                      d="M8.8 12.2l2.1 2.1 4.4-4.6"
+                      stroke="url(#dp-admin-grad)"
+                      strokeWidth="1.9"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                }
+              >
+                <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-gold-700 dark:text-gold-300">Admin</span>
+              </NavBtn>
             )}
           </nav>
           <div ref={accountMenuRef} className="relative flex shrink-0 items-center justify-end gap-2">
             {!isAuthenticated ? (
-              <button
-                type="button"
-                onClick={() => openAuthModal('login')}
-                aria-label="Sign In / Sign Up"
-                className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-primary-600 px-2.5 text-xs font-semibold text-white transition-colors hover:bg-primary-700 sm:px-3"
-              >
-                <LogIn className="h-3.5 w-3.5 shrink-0" />
-                <span>Sign In / Sign Up</span>
-              </button>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => openAuthModal('login')}
+                  className="hidden h-8 shrink-0 items-center rounded-lg border border-slate-300/80 bg-white/70 px-3 text-xs font-medium text-slate-700 backdrop-blur-sm transition-all hover:border-slate-400 hover:bg-white hover:text-slate-900 dark:border-slate-700/80 dark:bg-slate-900/60 dark:text-slate-300 dark:hover:border-slate-600 dark:hover:bg-slate-800 dark:hover:text-white sm:inline-flex"
+                >
+                  Sign In
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openAuthModal('signup')}
+                  aria-label="Sign In / Sign Up"
+                  className="group relative inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-gradient-to-r from-primary-600 via-primary-500 to-cyan-500 px-3 text-xs font-semibold text-white shadow-md shadow-primary-600/25 ring-1 ring-white/20 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:shadow-primary-500/35 active:translate-y-0"
+                >
+                  <LogIn className="h-3.5 w-3.5 shrink-0 transition-transform duration-200 group-hover:translate-x-0.5" />
+                  <span>Sign Up Free</span>
+                </button>
+              </div>
             ) : (
               <>
                 <button
@@ -366,45 +416,51 @@ function Shell({
                   aria-label="User Profile"
                   aria-expanded={accountOpen}
                   title={profile?.email ?? undefined}
-                  className={`flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-all sm:gap-2 ${isActivePaid
+                  className={`flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-all sm:gap-2 ${isAdmin
                     ? 'border-gold-500/60 bg-gradient-to-r from-gold-50 via-gold-100 to-gold-50 text-gold-900 shadow-sm ring-1 ring-gold-500/25 hover:from-gold-100 hover:to-gold-200 dark:border-gold-400/55 dark:from-gold-950/90 dark:via-gold-900/75 dark:to-gold-950/90 dark:text-gold-200 dark:ring-gold-400/25 dark:hover:from-gold-900/90 dark:hover:to-gold-800/80'
-                    : 'dark:border-slate-700 dark:bg-slate-800/50 dark:text-slate-300 border-slate-300 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    : isActivePaid
+                      ? 'border-emerald-500/60 bg-gradient-to-r from-emerald-50 via-emerald-100 to-emerald-50 text-emerald-900 shadow-sm ring-1 ring-emerald-500/25 hover:from-emerald-100 hover:to-emerald-200 dark:border-emerald-400/55 dark:from-emerald-950/90 dark:via-emerald-900/75 dark:to-emerald-950/90 dark:text-emerald-200 dark:ring-emerald-400/25 dark:hover:from-emerald-900/90 dark:hover:to-emerald-800/80'
+                      : 'dark:border-slate-700 dark:bg-slate-800/50 dark:text-slate-300 border-slate-300 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800'
                     }`}
                 >
-                  {isActivePaid && (
-                    <Crown className="h-3.5 w-3.5 shrink-0 text-gold-600 dark:text-gold-300" />
+                  {(isAdmin || isActivePaid) && (
+                    <Crown className={`h-3.5 w-3.5 shrink-0 ${isAdmin ? 'text-gold-600 dark:text-gold-300' : 'text-emerald-600 dark:text-emerald-300'}`} />
                   )}
                   <span className="hidden max-w-[140px] truncate sm:inline">
                     {profile?.full_name || profile?.email || 'Account'}
                   </span>
                   <span
-                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold tracking-wide ${isActivePaid
-                      ? 'bg-gold-600 text-white dark:bg-gold-400/25 dark:text-gold-200 dark:ring-1 dark:ring-gold-400/45'
-                      : badgeLabel === 'EXPIRED'
-                        ? 'bg-error-500/15 text-error-600 dark:text-error-400'
-                        : 'bg-primary-500/15 text-primary-500'
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold tracking-wide ${isAdmin
+                      ? 'bg-gold-600 text-white dark:bg-gold-500/25 dark:text-gold-200 dark:ring-1 dark:ring-gold-400/45'
+                      : isActivePaid
+                        ? 'bg-emerald-600 text-white dark:bg-emerald-500/25 dark:text-emerald-200 dark:ring-1 dark:ring-emerald-400/45'
+                        : badgeLabel === 'EXPIRED'
+                          ? 'bg-error-500/15 text-error-600 dark:text-error-400'
+                          : 'bg-primary-500/15 text-primary-500'
                       }`}
                   >
-                    {badgeLabel}
+                    {isAdmin ? 'ADMIN' : badgeLabel}
                   </span>
                   <ChevronDown className="h-3.5 w-3.5 shrink-0" />
                 </button>
                 {accountOpen && (
                   <div className="absolute right-0 top-10 z-50 w-60 rounded-xl border dark:border-slate-700 dark:bg-slate-900 border-slate-200 bg-white py-1 shadow-2xl">
                     <div
-                      className={`border-b px-3 py-2 ${isActivePaid
+                      className={`border-b px-3 py-2 ${isAdmin
                         ? 'border-gold-500/30 bg-gradient-to-r from-gold-50 to-gold-100/70 dark:border-gold-400/25 dark:from-gold-950/60 dark:to-slate-900'
-                        : 'dark:border-slate-800 border-slate-200'
+                        : isActivePaid
+                          ? 'border-emerald-500/30 bg-gradient-to-r from-emerald-50 to-emerald-100/70 dark:border-emerald-400/25 dark:from-emerald-950/60 dark:to-slate-900'
+                          : 'dark:border-slate-800 border-slate-200'
                         }`}
                     >
                       <div className="flex items-center gap-1.5">
-                        {isActivePaid && <Crown className="h-3.5 w-3.5 shrink-0 text-gold-600 dark:text-gold-300" />}
-                        <p className={`truncate text-sm font-semibold ${isActivePaid ? 'text-gold-900 dark:text-gold-200' : 'dark:text-white text-slate-900'}`}>
+                        {(isAdmin || isActivePaid) && <Crown className={`h-3.5 w-3.5 shrink-0 ${isAdmin ? 'text-gold-600 dark:text-gold-300' : 'text-emerald-600 dark:text-emerald-300'}`} />}
+                        <p className={`truncate text-sm font-semibold ${isAdmin ? 'text-gold-900 dark:text-gold-200' : isActivePaid ? 'text-emerald-900 dark:text-emerald-200' : 'dark:text-white text-slate-900'}`}>
                           {profile?.full_name || 'Account'}
                         </p>
                       </div>
                       <p className="truncate text-xs dark:text-slate-400 text-slate-500">{profile?.email}</p>
-                      <p className={`mt-1 text-xs ${isActivePaid ? 'font-medium text-gold-800 dark:text-gold-300' : 'dark:text-slate-400 text-slate-500'}`}>
+                      <p className={`mt-1 text-xs ${isAdmin ? 'font-medium text-gold-800 dark:text-gold-300' : isActivePaid ? 'font-medium text-emerald-800 dark:text-emerald-300' : 'dark:text-slate-400 text-slate-500'}`}>
                         {isAdmin ? 'Administrator' : 'Customer'} · {isActivePaid ? 'Active PAID subscription' : `${badgeLabel} membership`}
                       </p>
                       <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -621,6 +677,7 @@ function Dashboard({
   const [error, setError] = useState<string | null>(null);
   const [exportMessage, setExportMessage] = useState<string | null>(null);
   const [showAdd, setShowAdd] = useState(false);
+  const [showBulkModal, setShowBulkModal] = useState(false);
   const [limitModalState, setLimitModalState] = useState<{
     open: boolean;
     skippedDomains: string[];
@@ -629,7 +686,7 @@ function Dashboard({
   const [checking, setChecking] = useState(false);
   const [checkMessage, setCheckMessage] = useState<string | null>(null);
   const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState<'all' | 'up' | 'down' | 'paused' | 'parked' | 'newly_added'>('all');
+  const [filter, setFilter] = useState<'all' | 'up' | 'down' | 'paused' | 'parked' | 'clean' | 'malicious' | 'newly_added'>('all');
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
   const [showBulkRemove, setShowBulkRemove] = useState(false);
   const [bulkRemoving, setBulkRemoving] = useState(false);
@@ -662,10 +719,18 @@ function Dashboard({
   const effectiveDomainLimit = isAuthenticated ? getEffectiveDomainLimit(profile) : MAX_GUEST_OR_UNVERIFIED_DOMAINS;
   const canExportReports = profile?.role === 'admin' || profile?.can_export_reports !== false;
   const canBulkImport = profile?.role === 'admin' || profile?.can_bulk_import !== false;
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarHovered, setSidebarHovered] = useState(false);
   const [sidebarInputFocused, setSidebarInputFocused] = useState(false);
   const [tzOpen, setTzOpen] = useState(false);
+
+  // Animate sidebar popping out on initial load/refresh, then auto-collapse after 3s
+  useEffect(() => {
+    const raf = window.requestAnimationFrame(() => {
+      setSidebarOpen(true);
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, []);
 
   const tzShortLabels: Record<TimeZoneId, string> = {
     UTC: 'UTC', CST: 'CST', CDT: 'CDT', IST: 'IST', EST: 'EST', PST: 'PST',
@@ -680,14 +745,23 @@ function Dashboard({
   const [showBulkSummary, setShowBulkSummary] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  // Auto-collapse left sidebar after 3 seconds of inactivity (paused while hovering, typing, or importing)
+  // Auto-collapse left sidebar after 1.5 seconds of inactivity (paused while hovering, typing, or importing)
   useEffect(() => {
     if (!sidebarOpen || sidebarHovered || sidebarInputFocused || bulkLoading) return;
     const timer = window.setTimeout(() => {
       setSidebarOpen(false);
-    }, 3000);
+    }, 1500);
     return () => window.clearTimeout(timer);
   }, [sidebarOpen, sidebarHovered, sidebarInputFocused, bulkLoading]);
+
+  // Auto-dismiss domain check success banner after 2 seconds
+  useEffect(() => {
+    if (!checkMessage) return;
+    const timer = window.setTimeout(() => {
+      setCheckMessage(null);
+    }, 2000);
+    return () => window.clearTimeout(timer);
+  }, [checkMessage]);
 
   const load = useCallback(async () => {
     if (!isAuthenticated) {
@@ -699,6 +773,19 @@ function Dashboard({
     setError(null);
     try {
       const data = await fetchDomains();
+      if (data.length > 0) {
+        // Kick off batched intel + signed URL prefetches before mounting cards so
+        // every card shares a single PostgREST query and Storage signing call.
+        void fetchDomainIntelBatch(data.map((d) => d.id)).catch(() => { /* cards handle fallback */ });
+        const shotPaths = data.flatMap((d) => [
+          d.recovery_screenshot_path ?? '',
+          d.outage_screenshot_path ?? '',
+          !d.recovery_screenshot_path && !d.outage_screenshot_path ? (d.latest_screenshot_path ?? '') : '',
+        ]).filter(Boolean);
+        if (shotPaths.length > 0) {
+          void getIncidentScreenshotSignedUrlsBatch(shotPaths).catch(() => { /* cards handle fallback */ });
+        }
+      }
       setDomains(data);
       onDomainCountChange(data.length);
     } catch (err) {
@@ -720,7 +807,25 @@ function Dashboard({
 
   const handleRunChecks = async () => {
     if (!isAuthenticated) {
-      onOpenAuth();
+      if (domains.length === 0) {
+        onOpenAuth();
+        return;
+      }
+      if (scanInFlightRef.current) return;
+      scanInFlightRef.current = true;
+      setChecking(true);
+      setCheckMessage(null);
+      setError(null);
+      try {
+        const result = await runGuestChecks(domains.slice(0, MAX_GUEST_OR_UNVERIFIED_DOMAINS));
+        applyGuestCheckResults(result.results);
+        setCheckMessage(`Checked ${result.checked} domain${result.checked === 1 ? '' : 's'} — ${result.up} up, ${result.down} down (guest mode, up to ${MAX_GUEST_OR_UNVERIFIED_DOMAINS})`);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Guest check failed');
+      } finally {
+        scanInFlightRef.current = false;
+        setChecking(false);
+      }
       return;
     }
     if (scanInFlightRef.current) return;
@@ -740,15 +845,125 @@ function Dashboard({
     }
   };
 
+  const restoreRemovedDomains = useCallback((removed: Domain[]) => {
+    if (removed.length === 0) return;
+    setDomains((current) => {
+      const existingIds = new Set(current.map((d) => d.id));
+      const toRestore = removed.filter((d) => !existingIds.has(d.id));
+      if (toRestore.length === 0) return current;
+      const next = [...toRestore, ...current].sort(
+        (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+      );
+      onDomainCountChange(next.length);
+      return next;
+    });
+  }, [onDomainCountChange]);
+
   const handleDelete = async (id: string) => {
+    const target = domains.find((d) => d.id === id) ?? null;
+    const isGuestTarget = !isAuthenticated || id.startsWith('guest-');
+
+    setError(null);
+    setSelected((prev) => (prev?.id === id ? null : prev));
+    setCheckedIds((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+    removeCachedDomainIntel(id);
+    setDomains((prev) => {
+      const next = prev.filter((d) => d.id !== id);
+      onDomainCountChange(next.length);
+      return next;
+    });
+
+    if (isGuestTarget) return;
+
     try {
-      await deleteDomain(id);
-      setSelected(null);
-      await load();
+      await deleteDomains([id]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Delete failed');
+      if (target) restoreRemovedDomains([target]);
+      setError(userFacingError(err, 'Delete failed'));
     }
   };
+
+  const applyGuestCheckResults = useCallback((results: GuestCheckResult[]) => {
+    const byName = new Map(results.map((r) => [r.name.toLowerCase(), r]));
+    setDomains((prev) =>
+      prev.map((d) => {
+        const hit = byName.get((d.name || '').toLowerCase());
+        if (!hit) return d;
+        return {
+          ...d,
+          last_status: hit.last_status,
+          last_status_code: hit.last_status_code,
+          last_response_time_ms: hit.last_response_time_ms,
+          last_checked_at: hit.last_checked_at,
+          ssl_expires_at: hit.ssl_expires_at ?? d.ssl_expires_at,
+          reputation_badge: hit.reputation_badge ?? d.reputation_badge,
+          ...(typeof hit.rep_harmless === 'number' ? { rep_harmless: hit.rep_harmless } : {}),
+          ...(typeof hit.rep_malicious === 'number' ? { rep_malicious: hit.rep_malicious } : {}),
+          ...(typeof hit.is_parked === 'boolean' ? { is_parked: hit.is_parked } : {}),
+          ...(hit.parked_reason !== undefined ? { parked_reason: hit.parked_reason } : {}),
+          ...(hit.parked_checked_at ? { parked_checked_at: hit.parked_checked_at } : {}),
+          ...(hit.is_for_sale ? { is_for_sale: hit.is_for_sale } : {}),
+          transport_availability: hit.transport_availability,
+          http_classification: hit.http_classification,
+          http_status_label: hit.http_status_label,
+          network_status: hit.network_status,
+          last_error: hit.last_error,
+        };
+      }),
+    );
+  }, []);
+
+  const handleRenameDomain = useCallback(async (id: string, newName: string) => {
+    const cleaned = newName.replace(/^https?:\/\//i, '').replace(/\/.*$/, '').trim().toLowerCase();
+    if (!cleaned || !cleaned.includes('.')) return;
+    const newUrl = `https://${cleaned}`;
+    const target = domains.find((d) => d.id === id);
+    if (!target) return;
+
+    const updatedDomain: Domain = {
+      ...target,
+      name: cleaned,
+      url: newUrl,
+      last_status: null,
+      last_status_code: null,
+      last_checked_at: null,
+      ssl_expires_at: null,
+      is_parked: false,
+      parked_reason: null,
+    };
+
+    setDomains((prev) => prev.map((d) => (d.id === id ? updatedDomain : d)));
+    setCheckMessage(`Renamed to ${cleaned} — re-checking...`);
+
+    if (!isAuthenticated || id.startsWith('guest-')) {
+      try {
+        const res = await runGuestChecks([updatedDomain]);
+        applyGuestCheckResults(res.results);
+        setCheckMessage(`Renamed and checked ${cleaned}`);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Re-check failed');
+      }
+      return;
+    }
+
+    try {
+      const { error: upErr } = await supabase
+        .from('domains')
+        .update({ name: cleaned, url: newUrl })
+        .eq('id', id);
+      if (upErr) throw upErr;
+      await runChecks(id);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Rename failed');
+      await load();
+    }
+  }, [domains, isAuthenticated, applyGuestCheckResults, load]);
 
   const handleToggle = async (id: string, enabled: boolean) => {
     try {
@@ -761,27 +976,71 @@ function Dashboard({
 
   // Bulk refresh: per-domain check + intel for every selected domain, with
   // progress and a shared in-flight guard so a scan can never run twice.
+
   const handleBulkRefresh = async () => {
     if (scanInFlightRef.current || checkedIds.size === 0) return;
+    if (!isAuthenticated) {
+      const targets = domains.filter((d) => checkedIds.has(d.id)).slice(0, MAX_GUEST_OR_UNVERIFIED_DOMAINS);
+      if (targets.length === 0) return;
+      scanInFlightRef.current = true;
+      setBulkRefreshing(true);
+      setError(null);
+      setBulkProgress({ done: 0, total: targets.length });
+      try {
+        const result = await runGuestChecks(targets);
+        applyGuestCheckResults(result.results);
+        setBulkProgress({ done: targets.length, total: targets.length });
+        setCheckMessage(`Checked ${result.checked} domain${result.checked === 1 ? '' : 's'}: ${result.up} up, ${result.down} down (guest mode, up to ${MAX_GUEST_OR_UNVERIFIED_DOMAINS})`);
+        setCheckedIds(new Set());
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Guest check failed');
+      } finally {
+        scanInFlightRef.current = false;
+        setBulkRefreshing(false);
+        setBulkProgress(null);
+      }
+      return;
+    }
     scanInFlightRef.current = true;
     setBulkRefreshing(true);
     setError(null);
-    const targets = domains.filter((d) => checkedIds.has(d.id));
+    const targets = domains.filter((d) => checkedIds.has(d.id) && !d.id.startsWith('guest-'));
+    if (targets.length === 0) {
+      scanInFlightRef.current = false;
+      setBulkRefreshing(false);
+      setError('Sign in to scan these domains.');
+      return;
+    }
     setBulkProgress({ done: 0, total: targets.length });
+    let done = 0;
     let failures = 0;
+    let lastError = '';
     try {
-      for (let i = 0; i < targets.length; i++) {
-        try {
-          await lookupDomainIntel(targets[i]);
-        } catch {
-          failures++;
-        }
-        setBulkProgress({ done: i + 1, total: targets.length });
-      }
-      await runChecks();
-      setCheckMessage(
-        `Refreshed ${targets.length} domain${targets.length === 1 ? '' : 's'}${failures > 0 ? ` — ${failures} intel scan${failures === 1 ? '' : 's'} failed` : ''}`,
+      const lookupsPromise = Promise.allSettled(
+        targets.map(async (target) => {
+          try {
+            const intel = await lookupDomainIntel(target);
+            handleIntelUpdated(target.id, intel);
+          } catch (err) {
+            failures++;
+            lastError = err instanceof Error ? err.message : 'Intel scan failed';
+          } finally {
+            done++;
+            setBulkProgress({ done, total: targets.length });
+          }
+        }),
       );
+      await Promise.allSettled([lookupsPromise, runChecks()]);
+      if (failures === targets.length) {
+        setError(
+          `Intel scan failed for all ${targets.length} domain${targets.length === 1 ? '' : 's'}${lastError ? `: ${lastError}` : '.'}`,
+        );
+        setCheckMessage(null);
+      } else {
+        setCheckMessage(
+          `Refreshed ${targets.length} domain${targets.length === 1 ? '' : 's'}${failures > 0 ? ` — ${failures} intel scan${failures === 1 ? '' : 's'} failed` : ''}`,
+        );
+      }
       setCheckedIds(new Set());
       await load();
     } catch (err) {
@@ -795,11 +1054,40 @@ function Dashboard({
 
   const handleRefreshDomain = async (domain: Domain) => {
     if (scanInFlightRef.current) return;
+    if (!isAuthenticated || domain.id.startsWith('guest-')) {
+      scanInFlightRef.current = true;
+      setError(null);
+      try {
+        const result = await runGuestChecks([domain]);
+        applyGuestCheckResults(result.results);
+        setCheckMessage(`Checked ${domain.name}: ${result.up} up, ${result.down} down (guest mode)`);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Guest check failed');
+      } finally {
+        scanInFlightRef.current = false;
+      }
+      return;
+    }
     scanInFlightRef.current = true;
     setError(null);
     try {
-      await lookupDomainIntel(domain, { force: true });
-      await runChecks(domain.id);
+      const [intelResult, checkResult] = await Promise.allSettled([
+        lookupDomainIntel(domain, { force: true }),
+        runChecks(domain.id),
+      ]);
+      if (intelResult.status === 'fulfilled') {
+        handleIntelUpdated(domain.id, intelResult.value);
+      }
+      if (intelResult.status === 'rejected' && checkResult.status === 'rejected') {
+        const err = intelResult.reason;
+        setError(err instanceof Error ? err.message : 'Refresh failed');
+      } else if (intelResult.status === 'rejected') {
+        const err = intelResult.reason;
+        setError(err instanceof Error ? err.message : 'Intelligence refresh failed');
+      } else if (checkResult.status === 'rejected') {
+        const err = checkResult.reason;
+        setError(err instanceof Error ? err.message : 'Check refresh failed');
+      }
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Refresh failed');
@@ -858,12 +1146,12 @@ function Dashboard({
   };
 
   const handleOpenAddSingle = () => {
-    if (!isAuthenticated) {
-      onOpenAuth('login');
-      return;
-    }
     if (domains.length >= effectiveDomainLimit) {
       setLimitModalState({ open: true, skippedDomains: [] });
+      return;
+    }
+    if (!isAuthenticated) {
+      setShowBulkModal(true);
       return;
     }
     setShowAdd(true);
@@ -871,14 +1159,61 @@ function Dashboard({
 
   const handleBulkAdd = async () => {
     const lines = bulkInput.split(/[\n,]/).map((s) => s.trim()).filter(Boolean);
+    if (lines.length === 0) return;
     if (!isAuthenticated) {
-      if (lines.length > MAX_GUEST_OR_UNVERIFIED_DOMAINS) {
+      const existingNames = new Set(domains.map((d) => (d.name || '').toLowerCase()));
+      const normalized = Array.from(
+        new Set(
+          lines
+            .map((l) => l.replace(/^https?:\/\//i, '').replace(/\/.*$/, '').trim().toLowerCase())
+            .filter((d) => d && !existingNames.has(d))
+        )
+      );
+      const remaining = Math.max(0, MAX_GUEST_OR_UNVERIFIED_DOMAINS - domains.length);
+      const allowed = normalized.slice(0, remaining);
+      const skipped = normalized.slice(remaining);
+      if (skipped.length > 0) {
         setLimitModalState({
           open: true,
-          skippedDomains: lines.slice(MAX_GUEST_OR_UNVERIFIED_DOMAINS),
+          skippedDomains: skipped,
         });
-      } else {
-        onOpenAuth('login');
+        setBulkInput('');
+        if (allowed.length === 0) return;
+      }
+      const now = new Date().toISOString();
+      const guestDomains = allowed.map((domainName, idx) => ({
+        id: `guest-${Date.now()}-${idx}-${domainName}`,
+        user_id: null,
+        name: domainName,
+        url: `https://${domainName}`,
+        enabled: true,
+        check_interval_seconds: 1800,
+        last_status: null,
+        last_response_time_ms: null,
+        last_status_code: null,
+        last_checked_at: null,
+        ssl_expires_at: null,
+        is_parked: false,
+        parked_reason: null,
+        parked_checked_at: null,
+        reputation_badge: 'UNKNOWN',
+        last_error: null,
+        created_at: now,
+        updated_at: now,
+      })) as Domain[];
+      setDomains((prev) => [...guestDomains, ...prev]);
+      setBulkInput('');
+      if (guestDomains.length > 0) {
+        setBulkLoading(true);
+        try {
+          const checkRes = await runGuestChecks(guestDomains);
+          applyGuestCheckResults(checkRes.results);
+          setCheckMessage(`Added and checked ${checkRes.checked} domain${checkRes.checked === 1 ? '' : 's'}: ${checkRes.up} up, ${checkRes.down} down (guest mode, up to ${MAX_GUEST_OR_UNVERIFIED_DOMAINS})`);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Guest check failed');
+        } finally {
+          setBulkLoading(false);
+        }
       }
       return;
     }
@@ -981,6 +1316,8 @@ function Dashboard({
       if (filter === 'down') return isConfirmedOffline(d);
       if (filter === 'paused') return !d.enabled;
       if (filter === 'parked') return isParkedOrForSale(d);
+      if (filter === 'clean') return d.reputation_badge === 'CLEAN';
+      if (filter === 'malicious') return d.reputation_badge === 'MALICIOUS';
       if (filter === 'newly_added') return isNewlyAddedWithin24h(d, nowMs);
       return true;
     })
@@ -1002,19 +1339,45 @@ function Dashboard({
   };
 
   const handleBulkRemove = async () => {
+    const ids = [...checkedIds];
+    if (ids.length === 0) {
+      setShowBulkRemove(false);
+      return;
+    }
+
+    const idSet = new Set(ids);
+    const removedDomains = domains.filter((d) => idSet.has(d.id));
+    const persistedIds = isAuthenticated
+      ? ids.filter((id) => !id.startsWith('guest-'))
+      : [];
+
     setBulkRemoving(true);
     setError(null);
+    setShowBulkRemove(false);
+    setCheckedIds(new Set());
+    setSelected((prev) => (prev && idSet.has(prev.id) ? null : prev));
+    for (const id of ids) {
+      removeCachedDomainIntel(id);
+    }
+    setDomains((prev) => {
+      const next = prev.filter((d) => !idSet.has(d.id));
+      onDomainCountChange(next.length);
+      return next;
+    });
+
+    if (persistedIds.length === 0) {
+      setBulkRemoving(false);
+      return;
+    }
+
     try {
-      const ids = [...checkedIds];
-      for (const id of ids) {
-        await deleteDomain(id);
-      }
-      setCheckedIds(new Set());
-      setShowBulkRemove(false);
-      setSelected(null);
-      await load();
+      await deleteDomains(persistedIds);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Bulk removal failed');
+      const persistedSet = new Set(persistedIds);
+      const toRestore = removedDomains.filter((d) => persistedSet.has(d.id));
+      restoreRemovedDomains(toRestore);
+      setCheckedIds(persistedSet);
+      setError(userFacingError(err, 'Bulk removal failed'));
     } finally {
       setBulkRemoving(false);
     }
@@ -1060,13 +1423,12 @@ function Dashboard({
     setError(null);
     setExportMessage(null);
     try {
-      const [incidents, emailAlerts, intelEntries, brandAlertEntries] = await Promise.all([
+      const [incidents, emailAlerts, intel, brandAlertEntries] = await Promise.all([
         fetchMonitoringIncidents(),
         fetchEmailAlerts(),
-        Promise.all(exportDomains.map((domain) => fetchDomainIntel(domain.id))),
+        fetchDomainIntelBatch(exportDomains.map((domain) => domain.id)),
         Promise.all(exportDomains.map((domain) => fetchBrandAbuseAlerts(domain.id))),
       ]);
-      const intel = new Map(exportDomains.map((domain, index) => [domain.id, intelEntries[index]]));
       const includedIds = new Set(exportDomains.map((domain) => domain.id));
       const includedNames = new Set(exportDomains.map((domain) => domain.name.toLowerCase()));
       const workbookBuffer = await buildDomainMonitoringWorkbook({
@@ -1145,7 +1507,7 @@ function Dashboard({
                 <textarea
                   value={bulkInput}
                   onChange={(e) => setBulkInput(e.target.value)}
-                  placeholder={'example.com\nmorningstar.com\npitchbook.com'}
+                  placeholder={'google.com\nmicrosoft.com\namazon.com'}
                   rows={4}
                   className="mt-2 w-full resize-none rounded-xl border dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:placeholder-slate-600 border-slate-300 bg-slate-50 text-slate-900 placeholder-slate-400 px-3 py-2 text-sm outline-none transition-colors focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20"
                 />
@@ -1232,11 +1594,12 @@ function Dashboard({
         {/* Sidebar toggle handle */}
         <button
           onClick={() => setSidebarOpen((v) => !v)}
-          className={`dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800 dark:text-slate-300 fixed top-1/2 z-40 hidden h-12 w-6 -translate-y-1/2 items-center justify-center rounded-r-lg border border-l-0 border-slate-300 bg-white text-slate-500 shadow-lg hover:bg-slate-100 transition-all duration-300 ease-in-out md:flex ${sidebarOpen ? 'left-80' : 'left-0'
+          className={`fixed top-1/2 z-40 hidden h-48 w-5 -translate-y-1/2 flex-col items-center justify-center gap-2 rounded-r-xl border border-l-0 border-primary-500/40 bg-white/95 text-primary-600 shadow-lg shadow-primary-950/20 backdrop-blur-md transition-all duration-300 ease-in-out hover:w-6 hover:border-primary-400 hover:bg-primary-50 hover:text-primary-700 dark:border-primary-500/40 dark:bg-slate-900/95 dark:text-primary-400 dark:shadow-black/50 dark:hover:border-primary-400 dark:hover:bg-slate-800 dark:hover:text-primary-300 md:flex ${sidebarOpen ? 'left-80' : 'left-0'
             }`}
           title={sidebarOpen ? 'Collapse sidebar' : 'Expand sidebar'}
         >
-          {sidebarOpen ? <PanelLeftClose className="h-4 w-4" /> : <PanelLeftOpen className="h-4 w-4" />}
+          {sidebarOpen ? <PanelLeftClose className="h-3.5 w-3.5" /> : <PanelLeftOpen className="h-3.5 w-3.5" />}
+          <span className="h-12 w-0.5 rounded-full bg-primary-500/50" />
         </button>
 
         {/* Main content */}
@@ -1308,7 +1671,7 @@ function Dashboard({
               <textarea
                 value={bulkInput}
                 onChange={(e) => setBulkInput(e.target.value)}
-                placeholder={'example.com\nmorningstar.com\npitchbook.com'}
+                placeholder={'google.com\nmicrosoft.com\namazon.com'}
                 rows={3}
                 className="mt-2 w-full resize-none rounded-xl border dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:placeholder-slate-600 border-slate-300 bg-white text-slate-900 placeholder-slate-400 px-3 py-2 text-sm outline-none transition-colors focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20"
               />
@@ -1417,19 +1780,19 @@ function Dashboard({
                   onClick={handleBulkRefresh}
                   disabled={bulkRefreshing || checkedIds.size === 0 || checking}
                   title="Run a full check and intelligence scan for every selected domain"
-                  className="flex items-center gap-1.5 rounded-lg border dark:border-slate-700 dark:bg-slate-800/50 dark:text-slate-200 dark:hover:bg-slate-800 dark:disabled:opacity-50 border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100 px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+                  className="group flex items-center gap-1.5 rounded-lg border border-slate-300/80 bg-white/80 px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-sm backdrop-blur-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-primary-400 hover:bg-primary-50/70 hover:text-primary-700 hover:shadow-md disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:translate-y-0 dark:border-slate-700/80 dark:bg-slate-900/70 dark:text-slate-200 dark:hover:border-primary-500/60 dark:hover:bg-slate-800 dark:hover:text-primary-300"
                 >
-                  {bulkRefreshing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+                  {bulkRefreshing ? <Loader2 className="h-3.5 w-3.5 animate-spin text-primary-400" /> : <RefreshCw className="h-3.5 w-3.5 transition-transform duration-300 group-hover:rotate-180" />}
                   {bulkRefreshing && bulkProgress
                     ? `Refreshing ${bulkProgress.done}/${bulkProgress.total}...`
                     : 'Refresh Selected'}
                 </button>
                 <button
                   onClick={handleOpenAddSingle}
-                  className="flex items-center gap-1.5 rounded-lg border dark:border-slate-700 dark:bg-slate-800/50 dark:text-slate-200 dark:hover:bg-slate-800 border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100 px-3 py-1.5 text-xs font-semibold transition-colors"
+                  className="group flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-emerald-600 via-emerald-500 to-teal-500 px-3.5 py-1.5 text-xs font-semibold text-white shadow-md shadow-emerald-600/25 ring-1 ring-white/20 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:shadow-emerald-500/35 active:translate-y-0"
                 >
-                  <Plus className="h-3.5 w-3.5" />
-                  Add Single Domain
+                  <Plus className="h-3.5 w-3.5 transition-transform duration-200 group-hover:rotate-90" />
+                  Add Domain
                 </button>
                 <div ref={exportMenuRef} className="relative">
                   <button
@@ -1520,6 +1883,8 @@ function Dashboard({
                   { id: 'down', label: 'Offline' },
                   { id: 'paused', label: 'Paused' },
                   { id: 'parked', label: 'Parked' },
+                  { id: 'clean', label: 'Clean' },
+                  { id: 'malicious', label: 'Malicious' },
                   { id: 'newly_added', label: newlyAddedCount > 0 ? `Newly Added 24h (${newlyAddedCount})` : 'Newly Added (24h)' },
                 ] as const).map((f) => (
                   <button
@@ -1551,12 +1916,11 @@ function Dashboard({
               <div className="flex items-center justify-center py-20">
                 <Loader2 className="h-8 w-8 animate-spin dark:text-slate-600 text-slate-400" />
               </div>
-            ) : !isAuthenticated ? (
+            ) : !isAuthenticated && domains.length === 0 ? (
               <CyberEmptyDashboard
                 guest
                 domainLimit={effectiveDomainLimit}
-                onPrimaryAction={() => onOpenAuth('login')}
-                onSecondaryAction={() => onOpenAuth('signup')}
+                onPrimaryAction={() => setShowBulkModal(true)}
               />
             ) : domains.length === 0 ? (
               <CyberEmptyDashboard
@@ -1568,7 +1932,7 @@ function Dashboard({
                 <p className="dark:text-slate-400 text-slate-600">No domains match your filters.</p>
               </div>
             ) : (
-              <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
                 {filtered.map((domain) => (
                   <DomainCard
                     key={domain.id}
@@ -1577,6 +1941,8 @@ function Dashboard({
                     onToggle={handleToggle}
                     onRefresh={handleRefreshDomain}
                     onIntelUpdated={handleIntelUpdated}
+                    onOpenAuth={onOpenAuth}
+                    onRename={handleRenameDomain}
                     selected={checkedIds.has(domain.id)}
                     onCheck={handleCheck}
                   />
@@ -1595,6 +1961,67 @@ function Dashboard({
             setLimitModalState({ open: true, skippedDomains: attemptedDomain ? [attemptedDomain] : [] })
           }
         />
+      )}
+
+      {showBulkModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+          onClick={() => setShowBulkModal(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-4 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Layers className="h-4 w-4 text-primary-500" />
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  Add Multiple Domains
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowBulkModal(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                aria-label="Close modal"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mb-2 text-xs text-slate-500 dark:text-slate-400">
+              Enter one domain per line (or comma-separated).
+            </p>
+            <textarea
+              value={bulkInput}
+              onChange={(e) => setBulkInput(e.target.value)}
+              placeholder={'google.com\nmicrosoft.com\namazon.com'}
+              rows={5}
+              autoFocus
+              className="w-full resize-none rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder-slate-400 outline-none transition-colors focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:placeholder-slate-600"
+            />
+            <div className="mt-4 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowBulkModal(false)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void handleBulkAdd();
+                  setShowBulkModal(false);
+                }}
+                disabled={bulkLoading || !bulkInput.trim()}
+                className="inline-flex items-center gap-2 rounded-lg bg-primary-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-primary-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {bulkLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
+                {bulkLoading ? 'Adding...' : `Add ${bulkInput.split(/[\n,]/).filter((s) => s.trim()).length || ''} Domains`}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
       {limitModalState.open && (
         <MonitoringLimitModal
@@ -1684,6 +2111,10 @@ function Dashboard({
           onUpgradeLimit={() => {
             setSelected(null);
             setLimitModalState({ open: true, skippedDomains: [] });
+          }}
+          onOpenAuth={(mode) => {
+            setSelected(null);
+            onOpenAuth(mode);
           }}
           onClose={() => setSelected(null)}
           onDelete={handleDelete}
