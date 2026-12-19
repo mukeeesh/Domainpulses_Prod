@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Radar, Loader2, Mail, Lock, User as UserIcon, AlertCircle, CheckCircle2, XCircle, Eye, EyeOff, ArrowRight } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Radar, Loader2, Mail, Lock, User as UserIcon, AlertCircle, CheckCircle2, XCircle, Eye, EyeOff, ArrowRight, X } from 'lucide-react';
 import { getAuthPersistence, setAuthPersistence, supabase } from '@/lib/supabase';
 import { checkUnverifiedLogin, signUpWithPolicy } from '@/lib/api';
 import { validateSignupEmail } from '@/lib/emailValidation';
@@ -9,6 +9,9 @@ type Mode = 'login' | 'signup' | 'reset';
 
 interface AuthScreenProps {
   onSuccess: () => void;
+  asModal?: boolean;
+  initialMode?: Mode;
+  onClose?: () => void;
 }
 
 const PENDING_OTP_STORAGE_KEY = 'dp_pending_otp_verification';
@@ -57,8 +60,8 @@ interface PendingVerificationState {
   requiredMode: boolean;
 }
 
-export function AuthScreen({ onSuccess }: AuthScreenProps) {
-  const [mode, setMode] = useState<Mode>('login');
+export function AuthScreen({ onSuccess, asModal = false, initialMode = 'login', onClose }: AuthScreenProps) {
+  const [mode, setMode] = useState<Mode>(initialMode);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -69,6 +72,17 @@ export function AuthScreen({ onSuccess }: AuthScreenProps) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [pendingVerification, setPendingVerification] = useState<PendingVerificationState | null>(() => readStoredPendingVerification());
+
+  useEffect(() => {
+    if (!asModal || !onClose) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy && !pendingVerification) {
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [asModal, onClose, busy, pendingVerification]);
 
   const updatePendingVerification = (next: PendingVerificationState | null) => {
     setPendingVerification(next);
@@ -152,7 +166,7 @@ export function AuthScreen({ onSuccess }: AuthScreenProps) {
   const title = mode === 'login' ? 'Sign in' : mode === 'signup' ? 'Create account' : 'Reset password';
 
   if (pendingVerification) {
-    return (
+    const otpScreen = (
       <OtpVerificationScreen
         initialEmail={pendingVerification.email}
         verificationToken={pendingVerification.verificationToken}
@@ -187,26 +201,57 @@ export function AuthScreen({ onSuccess }: AuthScreenProps) {
         }}
       />
     );
+    if (asModal) {
+      return (
+        <div
+          className="fixed inset-0 z-50 overflow-y-auto bg-black/65 backdrop-blur-sm animate-fade-in"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Email Verification"
+        >
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close verification modal"
+              className="fixed right-4 top-4 z-50 flex h-9 w-9 items-center justify-center rounded-lg border dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 border-slate-300 bg-white text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
+          {otpScreen}
+        </div>
+      );
+    }
+    return otpScreen;
   }
 
-  return (
-    <div className="dark:bg-slate-950 dark:text-slate-100 min-h-screen bg-slate-100 text-slate-900">
-      <div className="pointer-events-none fixed inset-0 overflow-hidden">
-        <div className="absolute -top-40 -right-40 h-96 w-96 rounded-full bg-primary-600/10 blur-3xl" />
-        <div className="absolute -bottom-40 -left-40 h-96 w-96 rounded-full bg-accent-600/5 blur-3xl" />
-      </div>
-      <div className="relative flex min-h-screen items-center justify-center px-4 py-10">
-        <div className="w-full max-w-md">
-          <div className="mb-8 text-center">
-            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-primary-600/20 ring-1 ring-primary-500/30">
-              <Radar className="h-7 w-7 text-primary-500" />
+  const cardContent = (
+    <div className="rounded-2xl border dark:border-slate-800 dark:bg-slate-900 border-slate-200 bg-white p-6 shadow-2xl">
+      {asModal && (
+        <div className="mb-4 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary-600/20 ring-1 ring-primary-500/30">
+              <Radar className="h-5 w-5 text-primary-500" />
             </div>
-            <h1 className="mt-4 text-2xl font-bold dark:text-white text-slate-900">DomainPulses</h1>
-            <p className="mt-1 text-sm dark:text-slate-400 text-slate-500">Domain monitoring, reputation, and SSL intelligence</p>
+            <div>
+              <h1 className="text-base font-bold dark:text-white text-slate-900">DomainPulses</h1>
+              <p className="text-[11px] dark:text-slate-400 text-slate-500">Sign in or create your account</p>
+            </div>
           </div>
-
-          <div className="rounded-2xl border dark:border-slate-800 dark:bg-slate-900/70 border-slate-200 bg-white p-6 shadow-xl backdrop-blur-md">
-            <div className="mb-5 grid grid-cols-2 gap-2">
+          {onClose && (
+            <button
+              type="button"
+              onClick={() => !busy && onClose()}
+              aria-label="Close authentication modal"
+              className="flex h-8 w-8 items-center justify-center rounded-lg dark:text-slate-400 dark:hover:bg-slate-800 text-slate-500 hover:bg-slate-100"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+      )}
+      <div className="mb-5 grid grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={() => switchMode('login')}
@@ -392,7 +437,44 @@ export function AuthScreen({ onSuccess }: AuthScreenProps) {
                 </button>
               )}
             </div>
+    </div>
+  );
+
+  if (asModal) {
+    return (
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/65 p-4 backdrop-blur-sm animate-fade-in"
+        onClick={() => !busy && onClose?.()}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+      >
+        <div
+          className="my-auto w-full max-w-md animate-slide-up"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {cardContent}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="dark:bg-slate-950 dark:text-slate-100 min-h-screen bg-slate-100 text-slate-900">
+      <div className="pointer-events-none fixed inset-0 overflow-hidden">
+        <div className="absolute -top-40 -right-40 h-96 w-96 rounded-full bg-primary-600/10 blur-3xl" />
+        <div className="absolute -bottom-40 -left-40 h-96 w-96 rounded-full bg-accent-600/5 blur-3xl" />
+      </div>
+      <div className="relative flex min-h-screen items-center justify-center px-4 py-10">
+        <div className="w-full max-w-md">
+          <div className="mb-8 text-center">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-primary-600/20 ring-1 ring-primary-500/30">
+              <Radar className="h-7 w-7 text-primary-500" />
+            </div>
+            <h1 className="mt-4 text-2xl font-bold dark:text-white text-slate-900">DomainPulses</h1>
+            <p className="mt-1 text-sm dark:text-slate-400 text-slate-500">Domain monitoring, reputation, and SSL intelligence</p>
           </div>
+          {cardContent}
         </div>
       </div>
     </div>

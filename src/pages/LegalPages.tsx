@@ -12,8 +12,8 @@ export function PrivacyPage() {
         <p><strong className="dark:text-white text-slate-800">How we use it.</strong> Your data is used only to operate the service: running checks, showing dashboards, sending status-change alerts and support-ticket emails you request.</p>
         <p><strong className="dark:text-white text-slate-800">Sharing.</strong> We do not sell your data. Data is shared only with the service providers required to run DomainPulses (hosting database, email delivery, intelligence APIs), each bound to process it on our behalf.</p>
         <p><strong className="dark:text-white text-slate-800">Security.</strong> Access control is enforced in the database: every customer can read only their own domains, checks, and alerts. Administrator access is role-based and audited.</p>
-        <p><strong className="dark:text-white text-slate-800">Deletion.</strong> Removing a domain deletes its check history, intelligence, and alerts. To delete your account and all associated data, email <a className="text-primary-500 hover:underline" href="mailto:info@domainpulses.com">info@domainpulses.com</a>.</p>
-        <p><strong className="dark:text-white text-slate-800">Contact.</strong> Privacy questions: <a className="text-primary-500 hover:underline" href="mailto:info@domainpulses.com">info@domainpulses.com</a>.</p>
+        <p><strong className="dark:text-white text-slate-800">Deletion.</strong> Removing a domain deletes its check history, intelligence, and alerts. To delete your account and all associated data, email <a className="text-primary-500 hover:underline" href="mailto:support@domainpulses.com">support@domainpulses.com</a>.</p>
+        <p><strong className="dark:text-white text-slate-800">Contact.</strong> Privacy questions: <a className="text-primary-500 hover:underline" href="mailto:support@domainpulses.com">support@domainpulses.com</a>.</p>
       </div>
     </div>
   );
@@ -33,7 +33,7 @@ export function TermsPage() {
         <p><strong className="dark:text-white text-slate-800">Acceptable use.</strong> Do not use DomainPulses to attack, overload, or probe systems you do not own or have permission to monitor. Intelligence features only read publicly available information.</p>
         <p><strong className="dark:text-white text-slate-800">Accuracy.</strong> Reputation and impersonation findings are advisory signals backed by evidence — they are not legal determinations. We never mark a domain malicious without verified engine evidence.</p>
         <p><strong className="dark:text-white text-slate-800">Availability.</strong> The service is provided "as is" without warranties. We aim for continuous operation but do not guarantee uninterrupted availability of checks or alert emails.</p>
-        <p><strong className="dark:text-white text-slate-800">Contact.</strong> Questions about these terms: <a className="text-primary-500 hover:underline" href="mailto:info@domainpulses.com">info@domainpulses.com</a>.</p>
+        <p><strong className="dark:text-white text-slate-800">Contact.</strong> Questions about these terms: <a className="text-primary-500 hover:underline" href="mailto:support@domainpulses.com">support@domainpulses.com</a>.</p>
       </div>
     </div>
   );

@@ -5,6 +5,7 @@ import { buildCorsHeaders, isJsonContentType, isOriginAllowed } from "../_shared
 import {
   createVerificationChallengeToken,
   extractClientIp,
+  sha256Hex,
   verifyChallengeToken,
   verifySubmittedOtp,
 } from "../_shared/otp.ts";
@@ -31,6 +32,7 @@ function normalizeAction(raw: unknown): string {
     return "VERIFY_OTP";
   }
   if (cleaned === "LOGIN_CHECK") return "LOGIN_CHECK";
+  if (cleaned === "VERIFY_LINK") return "VERIFY_LINK";
   if (cleaned === "STATUS") return "STATUS";
   if (cleaned === "CHANGE_EMAIL") return "CHANGE_EMAIL";
   return cleaned;
@@ -202,6 +204,105 @@ Deno.serve(async (req: Request) => {
       );
     }
 
+    // 1b. Consume admin-issued single-use email verification link (no session required)
+    if (action === "VERIFY_LINK") {
+      const rawToken = typeof body.token === "string" ? body.token.trim().toLowerCase() : "";
+      if (!/^[0-9a-f]{64}$/.test(rawToken)) {
+        return json({ ok: false, error: "Invalid verification link token." }, corsHeaders, 400);
+      }
+
+      const tokenHash = await sha256Hex(rawToken);
+      const { data: linkRow, error: linkErr } = await adminClient
+        .from("email_verification_links")
+        .select("id, user_id, email, expires_at, consumed_at, invalidated_at")
+        .eq("token_hash", tokenHash)
+        .maybeSingle();
+
+      if (linkErr || !linkRow) {
+        return json({ ok: false, error: "Verification link is invalid or has expired." }, corsHeaders, 400);
+      }
+
+      const link = linkRow as {
+        id: string;
+        user_id: string;
+        email: string;
+        expires_at: string;
+        consumed_at: string | null;
+        invalidated_at: string | null;
+      };
+
+      if (link.consumed_at) {
+        return json({ ok: false, error: "This verification link has already been used." }, corsHeaders, 400);
+      }
+      if (link.invalidated_at || new Date(link.expires_at).getTime() <= Date.now()) {
+        return json({ ok: false, error: "This verification link has expired. Please sign in to request a new OTP." }, corsHeaders, 400);
+      }
+
+      const nowIso = new Date().toISOString();
+      const { data: consumed, error: consumeErr } = await adminClient
+        .from("email_verification_links")
+        .update({ consumed_at: nowIso })
+        .eq("id", link.id)
+        .is("consumed_at", null)
+        .is("invalidated_at", null)
+        .select("id")
+        .maybeSingle();
+
+      if (consumeErr || !consumed?.id) {
+        return json({ ok: false, error: "This verification link has already been used." }, corsHeaders, 400);
+      }
+
+      const { error: authUpdateErr } = await adminClient.auth.admin.updateUserById(link.user_id, {
+        email_confirm: true,
+      });
+      if (authUpdateErr) {
+        return json({ ok: false, error: "Unable to confirm account email. Please try again." }, corsHeaders, 500);
+      }
+
+      let { error: profileUpdateErr } = await adminClient
+        .from("profiles")
+        .update({
+          email_verified: true,
+          email_verified_at: nowIso,
+          verification_status: "VERIFIED",
+          expired_marked_at: null,
+          expired_reverify_deadline_at: null,
+          updated_at: nowIso,
+        })
+        .eq("id", link.user_id);
+
+      if (profileUpdateErr) {
+        const msg = (profileUpdateErr.message ?? "").toLowerCase();
+        const code = (profileUpdateErr as { code?: string }).code ?? "";
+        if (code === "42703" || code === "PGRST204" || msg.includes("does not exist")) {
+          const fallback = await adminClient
+            .from("profiles")
+            .update({
+              email_verified: true,
+              email_verified_at: nowIso,
+              verification_status: "VERIFIED",
+              updated_at: nowIso,
+            })
+            .eq("id", link.user_id);
+          profileUpdateErr = fallback.error;
+        }
+      }
+
+      if (profileUpdateErr) {
+        return json({ ok: false, error: "Unable to update verification status." }, corsHeaders, 500);
+      }
+
+      return json(
+        {
+          ok: true,
+          email_verified: true,
+          email: link.email,
+          message: "Your email address has been verified. You can now sign in and access DomainPulses.",
+        },
+        corsHeaders,
+      );
+    }
+
     // All remaining actions require a verified session OR valid HMAC-signed verification_token
     const actor = await resolveVerificationActor({
       req,
@@ -337,15 +438,35 @@ Deno.serve(async (req: Request) => {
         return json({ ok: false, error: "Unable to activate account. Please try again." }, corsHeaders, 500);
       }
 
-      const { error: profileUpdateErr } = await adminClient
+      let { error: profileUpdateErr } = await adminClient
         .from("profiles")
         .update({
           email_verified: true,
           email_verified_at: nowIso,
           verification_status: "VERIFIED",
+          expired_marked_at: null,
+          expired_reverify_deadline_at: null,
           updated_at: nowIso,
         })
         .eq("id", actor.userId);
+
+      // Graceful fallback if expired re-verification columns are not migrated yet
+      if (profileUpdateErr) {
+        const msg = (profileUpdateErr.message ?? "").toLowerCase();
+        const code = (profileUpdateErr as { code?: string }).code ?? "";
+        if (code === "42703" || code === "PGRST204" || msg.includes("does not exist")) {
+          const fallback = await adminClient
+            .from("profiles")
+            .update({
+              email_verified: true,
+              email_verified_at: nowIso,
+              verification_status: "VERIFIED",
+              updated_at: nowIso,
+            })
+            .eq("id", actor.userId);
+          profileUpdateErr = fallback.error;
+        }
+      }
 
       if (profileUpdateErr) {
         return json({ ok: false, error: "Unable to update verification status." }, corsHeaders, 500);

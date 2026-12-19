@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { MoreVertical, Clock, Zap, ShieldCheck, ExternalLink, Building2, Calendar, ShieldAlert, ChevronDown, ChevronUp, Loader2, RefreshCw, ShieldOff, X, Tag, AlertTriangle, Camera, Eye, Wifi, WifiOff } from 'lucide-react';
 import type { Domain, DomainIntel } from '@/lib/supabase';
-import { captureIncidentScreenshotNow, fetchDomainIntel, getIncidentScreenshotSignedUrl, lookupDomainIntel } from '@/lib/api';
+import { fetchDomainIntel, getIncidentScreenshotSignedUrl, lookupDomainIntel } from '@/lib/api';
 import { formatRelativeTime, formatResponseTime, formatTimestampShort } from '@/lib/format';
 import { deriveSslDisplayState } from '@/lib/sslDisplay';
 import { deriveDomainMonitorPresentation, getHttpStatusBadgeStyle } from '@/lib/domainStatus';
@@ -45,8 +45,6 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
     timestamp: string | null;
   } | null>(null);
   const [activeShotTab, setActiveShotTab] = useState<'recovery' | 'outage' | 'auto'>('auto');
-  const [retryingShot, setRetryingShot] = useState<'recovery' | 'outage' | null>(null);
-  const [retryShotError, setRetryShotError] = useState<string | null>(null);
   const autoLoadedRef = useRef(false);
   const domainRef = useRef(domain);
   domainRef.current = domain;
@@ -130,28 +128,6 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
     })();
     return () => { active = false; };
   }, [domain.id, domain.recovery_screenshot_path, domain.outage_screenshot_path, domain.latest_screenshot_path]);
-
-  const handleRetryScreenshot = async (e: React.MouseEvent, target: 'recovery' | 'outage') => {
-    e.stopPropagation();
-    if (retryingShot) return;
-    setRetryingShot(target);
-    setRetryShotError(null);
-    try {
-      const res = await captureIncidentScreenshotNow({ domainId: domain.id, target });
-      if (res.screenshot_path) {
-        const signed = await getIncidentScreenshotSignedUrl(res.screenshot_path);
-        if (target === 'recovery') setRecoveryShotUrl(signed);
-        else setOutageShotUrl(signed);
-      }
-      if (onRefresh) {
-        await onRefresh(domain);
-      }
-    } catch (err) {
-      setRetryShotError(err instanceof Error ? err.message : 'Screenshot retry failed');
-    } finally {
-      setRetryingShot(null);
-    }
-  };
 
   const executeIntelLookup = async (force = true) => {
     setIntelLoading(true);
@@ -482,6 +458,21 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
               Screenshot
             </button>
           )}
+          {!recoveryShotUrl && !outageShotUrl && !fallbackShotUrl && (
+            <span
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-semibold ${
+                monitor.isOffline
+                  ? 'bg-error-500/15 text-error-300'
+                  : monitor.isHealthy
+                  ? 'bg-accent-500/15 text-accent-300'
+                  : 'bg-slate-500/15 text-slate-300'
+              }`}
+              title="Live domain state viewer (awaiting screenshot capture)"
+            >
+              <Camera className="h-3 w-3" />
+              Live State
+            </span>
+          )}
         </div>
       </div>
 
@@ -619,6 +610,190 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
               <span className="inline-flex items-center gap-1 text-primary-300">
                 <Eye className="h-3 w-3" />
               </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Fallback latest_screenshot_path preview (when no separate recovery/outage path exists) */}
+      {!recoveryShotUrl && !outageShotUrl && fallbackShotUrl && (
+        <div
+          onClick={(e) => {
+            e.stopPropagation();
+            const label =
+              domain.latest_screenshot_event === 'recovered'
+                ? 'ONLINE Recovery Screenshot'
+                : domain.latest_screenshot_event === 'offline'
+                ? 'OFFLINE Incident Screenshot'
+                : 'Website Snapshot';
+            setPreviewShot({
+              url: fallbackShotUrl,
+              label,
+              timestamp: domain.latest_screenshot_at ?? null,
+              incidentRef: null,
+            });
+          }}
+          className={`mt-2.5 group/shot relative overflow-hidden rounded-xl border bg-slate-950/60 ${
+            domain.latest_screenshot_event === 'offline'
+              ? 'border-error-500/30'
+              : domain.latest_screenshot_event === 'recovered'
+              ? 'border-accent-500/30'
+              : 'border-primary-500/30'
+          }`}
+        >
+          <img
+            src={fallbackShotUrl}
+            alt={`Website snapshot for ${domain.name}`}
+            className="h-28 w-full object-cover object-top transition-transform duration-300 group-hover/shot:scale-[1.02]"
+          />
+          <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-gradient-to-t from-slate-950/95 via-slate-950/75 to-transparent px-2.5 py-1.5 text-[10px] text-slate-200">
+            <div className="min-w-0">
+              <span
+                className={`block truncate font-semibold uppercase tracking-wide ${
+                  domain.latest_screenshot_event === 'offline'
+                    ? 'text-error-300'
+                    : domain.latest_screenshot_event === 'recovered'
+                    ? 'text-accent-300'
+                    : 'text-primary-300'
+                }`}
+              >
+                {domain.latest_screenshot_event === 'recovered'
+                  ? 'ONLINE Recovery Screenshot'
+                  : domain.latest_screenshot_event === 'offline'
+                  ? 'OFFLINE Screenshot'
+                  : 'Website Snapshot'}
+              </span>
+              {domain.latest_screenshot_at && (
+                <span className="block truncate font-mono text-[9px] text-slate-400">
+                  {formatTimestampShort(domain.latest_screenshot_at, timeZone)}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setFullScreenShot({
+                    url: fallbackShotUrl,
+                    label:
+                      domain.latest_screenshot_event === 'recovered'
+                        ? 'ONLINE Recovery Screenshot'
+                        : domain.latest_screenshot_event === 'offline'
+                        ? 'OFFLINE Incident Screenshot'
+                        : 'Website Snapshot',
+                    timestamp: domain.latest_screenshot_at ?? null,
+                  });
+                }}
+                className="inline-flex items-center gap-1 rounded bg-slate-800/90 px-1.5 py-0.5 text-[10px] font-semibold text-slate-200 hover:bg-slate-700"
+              >
+                View Full Screen
+              </button>
+              <span className="inline-flex items-center gap-1 text-primary-300">
+                <Eye className="h-3 w-3" />
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Uniform Live Domain State Viewer frame when no captured screenshot exists yet */}
+      {!recoveryShotUrl && !outageShotUrl && !fallbackShotUrl && (
+        <div
+          className={`mt-2.5 group/shot relative h-28 overflow-hidden rounded-xl border bg-slate-950/80 ${
+            monitor.isOffline
+              ? 'border-error-500/30'
+              : monitor.isHealthy
+              ? 'border-accent-500/30'
+              : 'border-slate-700/60'
+          }`}
+        >
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 opacity-25"
+            style={{
+              backgroundImage:
+                'linear-gradient(to right, rgba(148,163,184,0.12) 1px, transparent 1px), linear-gradient(to bottom, rgba(148,163,184,0.12) 1px, transparent 1px)',
+              backgroundSize: '20px 20px',
+            }}
+          />
+          <div className="relative flex h-full flex-col justify-between p-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <div
+                  className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${
+                    monitor.isOffline
+                      ? 'border-error-500/35 bg-error-500/15 text-error-300'
+                      : monitor.isHealthy
+                      ? 'border-accent-500/35 bg-accent-500/15 text-accent-300'
+                      : 'border-slate-700 bg-slate-900 text-slate-300'
+                  }`}
+                >
+                  {monitor.isOffline ? (
+                    <WifiOff className="h-3.5 w-3.5" />
+                  ) : (
+                    <Wifi className="h-3.5 w-3.5" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <p className="truncate font-mono text-[11px] font-semibold text-slate-100">
+                    {domain.url}
+                  </p>
+                  <p className="truncate text-[10px] text-slate-400">
+                    Awaiting screenshot evidence — live state tracked every 30m
+                  </p>
+                </div>
+              </div>
+              <span
+                className={`shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase ${
+                  monitor.isOffline
+                    ? 'bg-error-500/20 text-error-300'
+                    : monitor.isHealthy
+                    ? 'bg-accent-500/20 text-accent-300'
+                    : 'bg-slate-800 text-slate-300'
+                }`}
+              >
+                {domain.last_status_code !== null ? `HTTP ${domain.last_status_code}` : monitor.networkStatus}
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 text-[10px] text-slate-200">
+              <div className="min-w-0">
+                <span
+                  className={`block truncate font-semibold uppercase tracking-wide ${
+                    monitor.isOffline
+                      ? 'text-error-300'
+                      : monitor.isHealthy
+                      ? 'text-accent-300'
+                      : 'text-slate-300'
+                  }`}
+                >
+                  Live Domain State · {monitor.label}
+                </span>
+                <span className="block truncate font-mono text-[9px] text-slate-400">
+                  {domain.last_checked_at
+                    ? formatTimestampShort(domain.last_checked_at, timeZone)
+                    : 'Not checked yet'}
+                  {domain.last_response_time_ms !== null
+                    ? ` · ${formatResponseTime(domain.last_response_time_ms)}`
+                    : ''}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <a
+                  href={domain.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                  className="inline-flex items-center gap-1 rounded bg-slate-800/90 px-1.5 py-0.5 text-[10px] font-semibold text-slate-200 hover:bg-slate-700"
+                >
+                  Open Live Site
+                  <ExternalLink className="h-2.5 w-2.5" />
+                </a>
+                <span className="inline-flex items-center gap-1 text-primary-300" title="View domain details">
+                  <Eye className="h-3 w-3" />
+                </span>
+              </div>
             </div>
           </div>
         </div>

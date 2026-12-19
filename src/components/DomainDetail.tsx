@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { X, Trash2, ExternalLink, Clock, Server, ShieldCheck, Activity, Bug, Loader2, RefreshCw, FileSpreadsheet, FileText as FileTextIcon, ShieldOff, Tag, Mail, CheckCircle2, AlertCircle, Wifi, WifiOff, Camera, SlidersHorizontal } from 'lucide-react';
+import { X, Trash2, ExternalLink, Clock, Server, ShieldCheck, Activity, Bug, Loader2, RefreshCw, FileSpreadsheet, FileText as FileTextIcon, ShieldOff, Tag, Mail, CheckCircle2, AlertCircle, Wifi, WifiOff, Camera, SlidersHorizontal, Lock } from 'lucide-react';
 import type { Domain, Check, CveFinding, CveScanRun, DomainIntel } from '@/lib/supabase';
 import { fetchDomainChecks, fetchCveFindings, fetchCveScanRuns, scanCves, type CveScanResult, fetchDomainIntel, lookupDomainIntel, updateDomainAlertEmail, updateDomainMonitorConfig, getAlertEmail, sendTestAlertEmail, getIncidentScreenshotSignedUrl, userFacingError } from '@/lib/api';
 import { buildCveRows, rowsToCsv, rowsToXlsx, downloadFile } from '@/lib/cveExport';
@@ -18,9 +18,19 @@ interface DomainDetailProps {
   onDelete: (id: string) => void;
   onIntelUpdated?: (domainId: string, intel: DomainIntel) => void;
   onDomainUpdated?: (domain: Domain) => void;
+  alertsLocked?: boolean;
+  onUpgradeLimit?: () => void;
 }
 
-export function DomainDetail({ domain, onClose, onDelete, onIntelUpdated, onDomainUpdated }: DomainDetailProps) {
+export function DomainDetail({
+  domain,
+  onClose,
+  onDelete,
+  onIntelUpdated,
+  onDomainUpdated,
+  alertsLocked = false,
+  onUpgradeLimit,
+}: DomainDetailProps) {
   const [checks, setChecks] = useState<Check[]>([]);
   const [loading, setLoading] = useState(true);
   const [cves, setCves] = useState<CveFinding[]>([]);
@@ -125,6 +135,10 @@ export function DomainDetail({ domain, onClose, onDelete, onIntelUpdated, onDoma
 
   const handleSaveDomainEmail = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (alertsLocked) {
+      onUpgradeLimit?.();
+      return;
+    }
     const trimmed = domainEmailDraft.trim();
     if (trimmed && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
       setEmailAck({ ok: false, text: 'Enter a valid alert email address.' });
@@ -619,11 +633,27 @@ export function DomainDetail({ domain, onClose, onDelete, onIntelUpdated, onDoma
           </div>
 
           {/* Domain-specific alert email */}
-          <form onSubmit={handleSaveDomainEmail} className="mt-5 rounded-xl border border-slate-800 bg-slate-950/50 p-4">
+          <form
+            onSubmit={handleSaveDomainEmail}
+            className={`mt-5 rounded-xl border p-4 ${
+              alertsLocked
+                ? 'border-slate-700/70 bg-slate-900/50 opacity-70'
+                : 'border-slate-800 bg-slate-950/50'
+            }`}
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-300">
-                <Mail className="h-3.5 w-3.5 text-primary-400" />
+                {alertsLocked ? (
+                  <Lock className="h-3.5 w-3.5 text-slate-400" />
+                ) : (
+                  <Mail className="h-3.5 w-3.5 text-primary-400" />
+                )}
                 Domain Alert Email
+                {alertsLocked && (
+                  <span className="rounded bg-slate-700 px-1.5 py-0.5 text-[10px] font-semibold text-slate-300">
+                    Paused at limit
+                  </span>
+                )}
               </div>
               <span className="text-[11px] text-slate-500">
                 {domain.alert_email
@@ -634,19 +664,30 @@ export function DomainDetail({ domain, onClose, onDelete, onIntelUpdated, onDoma
             <div className="mt-2.5 flex flex-col gap-2 sm:flex-row">
               <input
                 type="email"
+                disabled={alertsLocked}
                 value={domainEmailDraft}
                 onChange={(e) => { setDomainEmailDraft(e.target.value); setEmailDirty(true); }}
                 placeholder={consoleAlertEmail || profile?.email || 'alerts@yourcompany.com'}
                 aria-label="Domain Alert Email"
-                className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white placeholder-slate-500 outline-none transition-colors focus:border-primary-500"
+                className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white placeholder-slate-500 outline-none transition-colors focus:border-primary-500 disabled:cursor-not-allowed disabled:opacity-50"
               />
-              <button
-                type="submit"
-                disabled={emailSaving || !emailDirty}
-                className="rounded-lg bg-primary-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-primary-700 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {emailSaving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : emailSaved ? 'Saved' : domainEmailDraft.trim() ? 'Save & Confirm' : 'Use Default'}
-              </button>
+              {alertsLocked ? (
+                <button
+                  type="button"
+                  onClick={() => onUpgradeLimit?.()}
+                  className="rounded-lg border border-gold-500/40 bg-gold-500/15 px-3.5 py-2 text-xs font-semibold text-gold-300 transition-colors hover:bg-gold-500/25"
+                >
+                  Upgrade to Paid (Up to 50)
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={emailSaving || !emailDirty}
+                  className="rounded-lg bg-primary-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-primary-700 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {emailSaving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : emailSaved ? 'Saved' : domainEmailDraft.trim() ? 'Save & Confirm' : 'Use Default'}
+                </button>
+              )}
             </div>
             {emailAck && (
               <div

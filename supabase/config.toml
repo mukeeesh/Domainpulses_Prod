@@ -30,6 +30,18 @@ entrypoint = "./functions/ai-chat/index.ts"
 verify_jwt = false
 entrypoint = "./functions/auth-signup/index.ts"
 
+[functions.auth-otp]
+verify_jwt = false
+entrypoint = "./functions/auth-otp/index.ts"
+
+[functions.org-domain-verify]
+verify_jwt = false
+entrypoint = "./functions/org-domain-verify/index.ts"
+
+[functions.admin-delete-user]
+verify_jwt = false
+entrypoint = "./functions/admin-delete-user/index.ts"
+
 [functions.admin-apivoid-config]
 verify_jwt = false
 entrypoint = "./functions/admin-apivoid-config/index.ts"
@@ -45,3 +57,11 @@ entrypoint = "./functions/retry-email-alert/index.ts"
 [functions.resend-webhook]
 verify_jwt = false
 entrypoint = "./functions/resend-webhook/index.ts"
+
+[functions.cleanup-expired-users]
+verify_jwt = false
+entrypoint = "./functions/cleanup-expired-users/index.ts"
+
+[functions.admin-send-verification]
+verify_jwt = false
+entrypoint = "./functions/admin-send-verification/index.ts"

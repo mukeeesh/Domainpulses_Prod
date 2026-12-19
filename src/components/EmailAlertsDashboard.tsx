@@ -372,19 +372,16 @@ export function EmailAlertsDashboard({
       setConfigAck({ ok: false, text: 'Enter a valid recipient email before sending a test.' });
       return;
     }
-    if (trimmed !== (savedAlertEmail ?? '')) {
-      setConfigAck({ ok: false, text: 'Save your recipient email changes before sending a test. The test goes to the saved recipient.' });
-      return;
-    }
     setTestingEmail(true);
     setConfigAck(null);
+    const target = trimmed || accountEmail || undefined;
     try {
-      const res = await sendTestAlertEmail();
+      const res = await sendTestAlertEmail({ email: target });
       await loadAll();
       if (res.sent) {
         setConfigAck({
           ok: true,
-          text: `Test email ${res.delivery_status ?? 'accepted'} by provider for ${res.recipient ?? effectiveRecipient}${res.provider_message_id ? ` (ID: ${res.provider_message_id})` : ''}.`,
+          text: `Test email ${res.delivery_status ?? 'accepted'} by provider for ${res.recipient ?? target}${res.provider_message_id ? ` (ID: ${res.provider_message_id})` : ''}.`,
         });
       } else {
         setConfigAck({
@@ -463,7 +460,7 @@ export function EmailAlertsDashboard({
     return map;
   }, [alerts]);
 
-  const effectiveRecipient = savedAlertEmail?.trim() || accountEmail || 'Not configured';
+  const effectiveRecipient = recipientDraft.trim() || accountEmail || 'Not configured';
   const recipientDirty = recipientDraft.trim() !== (savedAlertEmail ?? '');
   const recipientInvalid = Boolean(recipientDraft.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientDraft.trim()));
   const lastAcceptedAlert = useMemo(
@@ -1082,7 +1079,7 @@ export function EmailAlertsDashboard({
             {effectiveRecipient}
           </div>
           <p className="mt-1 text-[11px] dark:text-slate-500 text-slate-400">
-            {savedAlertEmail ? 'Saved notification address' : 'Using account email'}
+            {recipientDraft.trim() ? (recipientDirty ? 'Custom recipient (unsaved)' : 'Saved notification address') : 'Using account email'}
           </p>
         </div>
 

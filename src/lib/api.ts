@@ -1,8 +1,72 @@
 import { supabase, type AdminAuditLog, type Domain, type DomainIntel, type DomainStatusTransition, type BrandAbuseAlert, type CveFinding, type CveScanRun, type BrandKeyword, type BrandWatchDomain, type BrandWatchRun, type SupportTicket, type TicketMessage, type TicketPriority, type TicketStatus, type EmailAlert, type EmailProviderConfig, type MonitoringIncident, type IncidentEvent, type FounderProfile, type Profile, type MembershipStatus, type ScreenshotProviderConfig, type ApiVoidProviderConfig } from '@/lib/supabase';
 import { normalizeUrl, normalizeDomainName } from '@/lib/format';
 import { validateSignupEmail } from '@/lib/emailValidation';
+import { DomainLimitReachedError, getEffectiveDomainLimit, isDomainLimitError, MAX_GUEST_OR_UNVERIFIED_DOMAINS, MAX_MONITORED_DOMAINS_PER_USER, MAX_PAID_MONITORED_DOMAINS } from '@/lib/domainLimit';
+
+export { DomainLimitReachedError, getEffectiveDomainLimit, isDomainLimitError, MAX_GUEST_OR_UNVERIFIED_DOMAINS, MAX_MONITORED_DOMAINS_PER_USER, MAX_PAID_MONITORED_DOMAINS };
+
+async function getCallerDomainPermissions(userId: string): Promise<{
+  effectiveLimit: number;
+  canBulkImport: boolean;
+}> {
+  try {
+    const { data, error } = await supabase
+      .from('profiles')
+      .select('role, membership_status, paid_until, verified_by_admin, email_verified, domain_limit_override, can_bulk_import')
+      .eq('id', userId)
+      .maybeSingle();
+    if (error) {
+      if (isMissingSchemaError(error)) {
+        const { data: legacy } = await supabase
+          .from('profiles')
+          .select('role, membership_status, paid_until, verified_by_admin, email_verified')
+          .eq('id', userId)
+          .maybeSingle();
+        if (legacy) {
+          const legacyRow = legacy as {
+            role?: string;
+            membership_status?: 'FREE' | 'PAID' | 'EXPIRED';
+            paid_until?: string | null;
+            verified_by_admin?: boolean;
+            email_verified?: boolean;
+          };
+          return {
+            effectiveLimit: getEffectiveDomainLimit(legacyRow),
+            canBulkImport: true,
+          };
+        }
+      }
+      return { effectiveLimit: MAX_GUEST_OR_UNVERIFIED_DOMAINS, canBulkImport: true };
+    }
+    if (!data) {
+      return { effectiveLimit: MAX_GUEST_OR_UNVERIFIED_DOMAINS, canBulkImport: true };
+    }
+    const row = data as {
+      role?: string;
+      membership_status?: 'FREE' | 'PAID' | 'EXPIRED';
+      paid_until?: string | null;
+      verified_by_admin?: boolean;
+      email_verified?: boolean;
+      domain_limit_override?: number | null;
+      can_bulk_import?: boolean;
+    };
+    return {
+      effectiveLimit: getEffectiveDomainLimit(row),
+      canBulkImport: row.role === 'admin' || row.can_bulk_import !== false,
+    };
+  } catch {
+    return { effectiveLimit: MAX_GUEST_OR_UNVERIFIED_DOMAINS, canBulkImport: true };
+  }
+}
 
 export function userFacingError(error: unknown, fallback = 'Something went wrong. Please try again.'): string {
+  if (isDomainLimitError(error)) {
+    const msg = typeof (error as { message?: unknown } | null)?.message === 'string'
+      ? (error as { message: string }).message
+      : '';
+    if (/maximum of \d+ monitored domains/i.test(msg)) return msg;
+    return `Monitoring Limit Reached: ${MAX_GUEST_OR_UNVERIFIED_DOMAINS} domains without account/unverified Free, ${MAX_MONITORED_DOMAINS_PER_USER} with verified Free account, up to ${MAX_PAID_MONITORED_DOMAINS} on Active Paid.`;
+  }
   const value = error as { message?: unknown; code?: unknown } | null;
   const message = typeof value?.message === 'string' ? value.message : '';
   const code = typeof value?.code === 'string' ? value.code : '';
@@ -98,9 +162,12 @@ export async function postVerificationEndpoint<T extends { ok?: boolean; error?:
     });
   } catch (err) {
     const isTimeout = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+    const currentOrigin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
     const message = isTimeout
       ? 'Verification service timed out. Please check your connection and try again.'
-      : `Verification service unavailable (${endpointName}). Ensure the backend Edge Function is deployed and reachable.`;
+      : currentOrigin
+        ? `Verification service unavailable (${endpointName}). Ensure the backend Edge Function is deployed, reachable, and allows origin ${currentOrigin} (ALLOWED_ORIGINS).`
+        : `Verification service unavailable (${endpointName}). Ensure the backend Edge Function is deployed and reachable.`;
     return {
       status: 0,
       networkFailure: true,
@@ -400,6 +467,17 @@ export async function addDomain(rawUrl: string, alertEmail?: string | null): Pro
     throw new DuplicateDomainError(name, user.email);
   }
 
+  // Pre-check per-user monitored domain limit (default 5 or admin-granted override; enforced by DB trigger)
+  const { effectiveLimit } = await getCallerDomainPermissions(user.id);
+  const { count: currentCount, error: countErr } = await supabase
+    .from('domains')
+    .select('id', { count: 'exact', head: true })
+    .eq('user_id', user.id);
+  if (countErr) throw countErr;
+  if ((currentCount ?? 0) >= effectiveLimit) {
+    throw new DomainLimitReachedError(currentCount ?? effectiveLimit, name, effectiveLimit);
+  }
+
   const insertPayload: { name: string; url: string; alert_email?: string | null } = {
     name,
     url: parsed.toString(),
@@ -423,6 +501,9 @@ export async function addDomain(rawUrl: string, alertEmail?: string | null): Pro
         title: `Duplicate submission skipped — ${name} is already monitored`,
       });
       throw new DuplicateDomainError(name, user.email);
+    }
+    if (isDomainLimitError(error)) {
+      throw new DomainLimitReachedError(effectiveLimit, name, effectiveLimit);
     }
     throw error;
   }
@@ -449,6 +530,8 @@ export interface BulkAddResult {
   addedDomains: Domain[];
   alreadyMonitored: string[];
   batchDuplicates: string[];
+  limitSkipped: string[];
+  limitReached: boolean;
   failed: Array<{ name: string; error: string }>;
   totalMonitoredAfter: number;
 }
@@ -461,10 +544,33 @@ export async function addDomainsBulk(rawUrls: string[]): Promise<BulkAddResult> 
     addedDomains: [],
     alreadyMonitored: [],
     batchDuplicates: [],
+    limitSkipped: [],
+    limitReached: false,
     failed: [],
     totalMonitoredAfter: 0,
   };
   const seen = new Set<string>();
+
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) {
+    throw new Error('Please sign in before adding domains.');
+  }
+
+  const { effectiveLimit, canBulkImport } = await getCallerDomainPermissions(user.id);
+  if (!canBulkImport) {
+    throw new Error('Bulk domain import is disabled for your account. Contact an administrator to request access.');
+  }
+
+  const { data: existingRows, error: existingErr } = await supabase
+    .from('domains')
+    .select('name')
+    .eq('user_id', user.id);
+  if (existingErr) throw existingErr;
+
+  const existingNames = new Set(
+    ((existingRows ?? []) as Array<{ name: string }>).map((r) => r.name.toLowerCase()),
+  );
+  let activeCount = existingNames.size;
 
   for (const trimmed of entries) {
     if (/\s/.test(trimmed)) {
@@ -483,13 +589,39 @@ export async function addDomainsBulk(rawUrls: string[]): Promise<BulkAddResult> 
     }
     seen.add(name);
 
+    if (existingNames.has(name)) {
+      result.alreadyMonitored.push(name);
+      continue;
+    }
+
+    if (activeCount >= effectiveLimit) {
+      result.limitReached = true;
+      result.limitSkipped.push(name);
+      result.failed.push({
+        name,
+        error: `Skipped — maximum of ${effectiveLimit} monitored domains per user reached.`,
+      });
+      continue;
+    }
+
     try {
       const inserted = await addDomain(url);
       result.added.push(name);
       result.addedDomains.push(inserted);
+      existingNames.add(name);
+      activeCount += 1;
     } catch (err) {
       if (err instanceof DuplicateDomainError) {
+        existingNames.add(err.domainName);
         result.alreadyMonitored.push(err.domainName);
+      } else if (isDomainLimitError(err)) {
+        result.limitReached = true;
+        result.limitSkipped.push(name);
+        activeCount = Math.max(activeCount, effectiveLimit);
+        result.failed.push({
+          name,
+          error: `Skipped — maximum of ${effectiveLimit} monitored domains per user reached.`,
+        });
       } else {
         result.failed.push({ name, error: userFacingError(err, 'Could not add this domain.') });
       }
@@ -500,7 +632,7 @@ export async function addDomainsBulk(rawUrls: string[]): Promise<BulkAddResult> 
     const userDomains = await fetchDomains();
     result.totalMonitoredAfter = userDomains.length;
   } catch {
-    result.totalMonitoredAfter = result.added.length;
+    result.totalMonitoredAfter = activeCount;
   }
 
   return result;
@@ -623,9 +755,12 @@ export async function fetchDomainChecks(domainId: string, limit = 50) {
 let refreshInFlight: Promise<string | null> | null = null;
 
 async function getValidAccessToken(forceRefresh = false): Promise<string | null> {
-  const { data: { session } } = await supabase.auth.getSession();
-  const token = session?.access_token ?? null;
-  const expiresAtMs = session?.expires_at ? session.expires_at * 1000 : null;
+  const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+  if (sessionError || !session) {
+    return null;
+  }
+  const token = session.access_token ?? null;
+  const expiresAtMs = session.expires_at ? session.expires_at * 1000 : null;
   const isExpiringSoon = expiresAtMs !== null && expiresAtMs <= Date.now() + 60_000;
 
   if (token && !forceRefresh && !isExpiringSoon) {
@@ -1082,6 +1217,89 @@ export async function adminDeleteUser(targetUserId: string): Promise<DeleteUserR
   return json as DeleteUserResult;
 }
 
+export interface SendVerificationLinksResult {
+  ok: boolean;
+  sent_count: number;
+  skipped_count: number;
+  failed_count: number;
+  results: Array<{
+    user_id: string;
+    email: string | null;
+    status: 'sent' | 'skipped' | 'failed';
+    message: string;
+  }>;
+  error?: string;
+}
+
+export async function adminSendVerificationLinks(
+  targetUserIds: string[],
+  options?: { requireReverifyFree?: boolean },
+): Promise<SendVerificationLinksResult> {
+  const url = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/admin-send-verification`;
+  const response = await fetchEdgeWithAuth(
+    url,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        target_user_ids: targetUserIds,
+        require_reverify_free: options?.requireReverifyFree !== false,
+      }),
+      timeoutMs: 30000,
+    },
+    true,
+    0,
+  );
+  const json = await response.json().catch(() => ({})) as Partial<SendVerificationLinksResult>;
+  if (!response.ok || !json.ok) {
+    throw new Error(json.error || `Failed to send verification link(s) (HTTP ${response.status})`);
+  }
+  return {
+    ok: true,
+    sent_count: json.sent_count ?? 0,
+    skipped_count: json.skipped_count ?? 0,
+    failed_count: json.failed_count ?? 0,
+    results: Array.isArray(json.results) ? json.results : [],
+  };
+}
+
+export async function verifyEmailLink(token: string): Promise<{
+  ok: boolean;
+  email?: string;
+  email_verified?: boolean;
+  message?: string;
+  error?: string;
+}> {
+  const url = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/auth-otp`;
+  const apikey = import.meta.env.VITE_SUPABASE_ANON_KEY as string;
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      apikey,
+    },
+    body: JSON.stringify({ action: 'VERIFY_LINK', token }),
+  });
+  const json = await response.json().catch(() => ({})) as {
+    ok?: boolean;
+    email?: string;
+    email_verified?: boolean;
+    message?: string;
+    error?: string;
+  };
+  if (!response.ok || !json.ok) {
+    return {
+      ok: false,
+      error: json.error || `Verification link failed (HTTP ${response.status}).`,
+    };
+  }
+  return {
+    ok: true,
+    email: json.email,
+    email_verified: json.email_verified,
+    message: json.message,
+  };
+}
+
 export async function fetchAdminAuditLogs(limit = 50): Promise<AdminAuditLog[]> {
   const { data, error } = await supabase
     .from('admin_audit_logs')
@@ -1114,6 +1332,19 @@ export async function fetchDomainTransitions(allUsers = false): Promise<DomainSt
   return (data ?? []) as DomainStatusTransition[];
 }
 
+export interface ScreenshotTestCaptureResult {
+  captured: boolean;
+  provider: 'playwright' | 'screenshotone' | 'none';
+  status: string;
+  format: 'png' | 'jpeg';
+  full_page: boolean;
+  url: string;
+  duration_ms: number;
+  size_bytes: number | null;
+  image_data_url: string | null;
+  error: string | null;
+}
+
 export interface ScreenshotConfigStatusResponse {
   ok: boolean;
   provider: string;
@@ -1121,9 +1352,12 @@ export interface ScreenshotConfigStatusResponse {
   docs_url: string;
   env_var_name: string;
   is_configured: boolean;
+  browser_available?: boolean | null;
   fallback_provider: string;
   fallback_env_var: string;
   fallback_configured: boolean;
+  fallback_has_secret_key?: boolean;
+  fallback_enabled?: boolean;
   fallback_healthy?: boolean | null;
   fallback_error?: string | null;
   test_status?: 'valid' | 'invalid' | 'missing' | 'error';
@@ -1134,17 +1368,22 @@ export interface ScreenshotConfigStatusResponse {
     captured_count: number;
     failed_count: number;
     last_30d_captured: number;
+    playwright_captured_count?: number;
+    screenshotone_captured_count?: number;
+    avg_capture_duration_ms?: number | null;
+    storage_bytes_used?: number | null;
   };
+  test_capture?: ScreenshotTestCaptureResult;
 }
 
-async function callAdminScreenshotConfig(mode: 'status' | 'test_connection'): Promise<ScreenshotConfigStatusResponse> {
+async function callAdminScreenshotConfig(payload: Record<string, unknown>): Promise<ScreenshotConfigStatusResponse> {
   const url = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/admin-screenshot-config`;
   const response = await fetchEdgeWithAuth(
     url,
     {
       method: 'POST',
-      body: JSON.stringify({ mode }),
-      timeoutMs: 25000,
+      body: JSON.stringify(payload),
+      timeoutMs: 35000,
     },
     true,
     0,
@@ -1157,11 +1396,31 @@ async function callAdminScreenshotConfig(mode: 'status' | 'test_connection'): Pr
 }
 
 export function fetchScreenshotConfigStatus(): Promise<ScreenshotConfigStatusResponse> {
-  return callAdminScreenshotConfig('status');
+  return callAdminScreenshotConfig({ mode: 'status' });
 }
 
 export function testScreenshotProviderConnection(): Promise<ScreenshotConfigStatusResponse> {
-  return callAdminScreenshotConfig('test_connection');
+  return callAdminScreenshotConfig({ mode: 'test_connection' });
+}
+
+export function captureTestScreenshot(params: {
+  url: string;
+  format: 'png' | 'jpeg';
+  fullPage: boolean;
+}): Promise<ScreenshotConfigStatusResponse> {
+  return callAdminScreenshotConfig({
+    mode: 'capture_test',
+    url: params.url,
+    format: params.format,
+    full_page: params.fullPage,
+  });
+}
+
+export function setScreenshotFallbackEnabled(enabled: boolean): Promise<ScreenshotConfigStatusResponse> {
+  return callAdminScreenshotConfig({
+    mode: 'set_fallback_enabled',
+    fallback_enabled: enabled,
+  });
 }
 
 export interface ApiVoidConfigStatusResponse {

@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { LifeBuoy, Loader2, AlertCircle, CheckCircle2, Plus, ChevronDown, ChevronUp, Send } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { LifeBuoy, Loader2, AlertCircle, CheckCircle2, Plus, ChevronDown, ChevronUp, Send, LogIn } from 'lucide-react';
 import { fetchTickets, createTicket, fetchTicketMessages, addTicketMessage, updateTicketStatus, type NewTicketInput } from '@/lib/api';
 import type { SupportTicket, TicketMessage, TicketPriority, TicketStatus } from '@/lib/supabase';
 import { useApp } from '@/lib/theme';
@@ -16,8 +16,8 @@ const STATUS_STYLES: Record<TicketStatus, string> = {
   'CLOSED': 'bg-slate-500/15 text-slate-400 ring-slate-500/30',
 };
 
-export function TicketsPage({ isAdmin = false }: { isAdmin?: boolean }) {
-  const { profile, isAdmin: contextIsAdmin } = useApp();
+export function TicketsPage({ isAdmin = false, onOpenAuth }: { isAdmin?: boolean; onOpenAuth?: () => void }) {
+  const { session, isAdmin: contextIsAdmin } = useApp();
   const admin = isAdmin || contextIsAdmin;
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [loading, setLoading] = useState(true);
@@ -25,7 +25,11 @@ export function TicketsPage({ isAdmin = false }: { isAdmin?: boolean }) {
   const [showForm, setShowForm] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
-  const load = async () => {
+  const load = useCallback(async () => {
+    if (!session) {
+      setLoading(false);
+      return;
+    }
     setError(null);
     try {
       const data = await fetchTickets();
@@ -35,9 +39,41 @@ export function TicketsPage({ isAdmin = false }: { isAdmin?: boolean }) {
     } finally {
       setLoading(false);
     }
-  };
+  }, [session]);
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    if (!session) {
+      setLoading(false);
+      return;
+    }
+    void load();
+  }, [session, load]);
+
+  if (!session) {
+    return (
+      <div className="mx-auto max-w-2xl px-4 py-16 sm:px-6">
+        <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed dark:border-slate-800 dark:bg-slate-900/40 border-slate-300 bg-white/80 px-6 py-16 text-center">
+          <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-primary-600/15 ring-1 ring-primary-500/25">
+            <LifeBuoy className="h-7 w-7 text-primary-500" />
+          </div>
+          <h1 className="mt-4 text-xl font-bold dark:text-white text-slate-900">Support Tickets</h1>
+          <p className="mt-2 max-w-md text-sm dark:text-slate-400 text-slate-600">
+            Sign in or create an account to open support tickets and track replies from the DomainPulses team.
+          </p>
+          {onOpenAuth && (
+            <button
+              type="button"
+              onClick={onOpenAuth}
+              className="mt-5 inline-flex items-center gap-2 rounded-xl bg-primary-600 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-primary-700"
+            >
+              <LogIn className="h-4 w-4" />
+              Sign In / Sign Up
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="mx-auto max-w-4xl px-4 py-10 sm:px-6">

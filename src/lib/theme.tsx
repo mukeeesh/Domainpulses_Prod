@@ -58,9 +58,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [timeZoneId, setTimeZoneIdState] = useState<TimeZoneId>(() => {
     if (typeof window !== 'undefined') {
       const stored = localStorage.getItem('timezone') as TimeZoneId | null;
-      if (stored) return stored;
+      if (stored && TIME_ZONES.some((tz) => tz.id === stored)) return stored;
     }
-    return 'UTC';
+    return 'IST';
   });
 
   const [session, setSession] = useState<Session | null>(null);
@@ -104,12 +104,37 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let mounted = true;
 
-    supabase.auth.getSession().then(async ({ data }) => {
-      if (!mounted) return;
-      setSession(data.session);
-      await loadProfile(data.session?.user?.id ?? null);
-      setAuthLoading(false);
-    });
+    supabase.auth
+      .getSession()
+      .then(async ({ data, error }) => {
+        if (!mounted) return;
+        if (error) {
+          const code = (error as { code?: string }).code;
+          const isStaleRefresh =
+            error.name !== 'AuthRetryableFetchError' &&
+            (code === 'refresh_token_not_found' ||
+              code === 'invalid_refresh_token' ||
+              /invalid refresh token|refresh token not found/i.test(error.message));
+          if (isStaleRefresh) {
+            clearAllAuthStorage();
+          }
+          setSession(null);
+          setProfile(null);
+          setProfileLoading(false);
+          setAuthLoading(false);
+          return;
+        }
+        setSession(data.session);
+        await loadProfile(data.session?.user?.id ?? null);
+        setAuthLoading(false);
+      })
+      .catch(() => {
+        if (!mounted) return;
+        setSession(null);
+        setProfile(null);
+        setProfileLoading(false);
+        setAuthLoading(false);
+      });
 
     const {
       data: { subscription },
@@ -150,7 +175,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const toggleTheme = () => setTheme((t) => (t === 'dark' ? 'light' : 'dark'));
   const setTimeZoneId = (id: TimeZoneId) => setTimeZoneIdState(id);
 
-  const timeZone = TIME_ZONES.find((tz) => tz.id === timeZoneId) ?? TIME_ZONES[0];
+  const timeZone =
+    TIME_ZONES.find((tz) => tz.id === timeZoneId) ??
+    TIME_ZONES.find((tz) => tz.id === 'IST') ??
+    TIME_ZONES[0];
 
   return (
     <AppContext.Provider

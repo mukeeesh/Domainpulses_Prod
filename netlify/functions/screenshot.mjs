@@ -90,11 +90,13 @@ export default async function handler(req) {
   }
 
   const s1Key = (process.env.SCREENSHOTONE_ACCESS_KEY || '').trim();
+  const s1Secret = (process.env.SCREENSHOTONE_SECRET_KEY || '').trim();
   if (body.mode === 'health') {
     return Response.json({
       ok: Boolean(s1Key),
       provider: 'screenshotone',
       has_screenshotone_key: Boolean(s1Key),
+      has_screenshotone_secret: Boolean(s1Secret),
     });
   }
 
@@ -121,14 +123,25 @@ export default async function handler(req) {
   }
 
   try {
+    const format = body.format === 'jpeg' ? 'jpeg' : 'png';
+    const fullPage = Boolean(body.full_page);
     const apiUrl = new URL('https://api.screenshotone.com/take');
+    apiUrl.searchParams.set('access_key', s1Key);
     apiUrl.searchParams.set('url', targetUrl);
-    apiUrl.searchParams.set('format', 'png');
+    apiUrl.searchParams.set('format', format);
     apiUrl.searchParams.set('viewport_width', '1280');
     apiUrl.searchParams.set('viewport_height', '720');
+    apiUrl.searchParams.set('full_page', fullPage ? 'true' : 'false');
     apiUrl.searchParams.set('cache', 'false');
     apiUrl.searchParams.set('timeout', '12');
     apiUrl.searchParams.set('ignore_host_errors', 'true');
+    if (s1Secret) {
+      const signature = crypto
+        .createHmac('sha256', s1Secret)
+        .update(apiUrl.searchParams.toString())
+        .digest('hex');
+      apiUrl.searchParams.set('signature', signature);
+    }
 
     const resp = await fetch(apiUrl.toString(), {
       method: 'GET',
@@ -155,20 +168,23 @@ export default async function handler(req) {
         error: `Screenshot exceeded 5 MiB size limit (${buf.length} bytes).`,
       });
     }
-    const isPng = buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
-    if (!isPng) {
+    const isValid = format === 'jpeg'
+      ? buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff
+      : buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+    if (!isValid) {
       return Response.json({
         captured: false,
         status: 'failed',
         captured_at: new Date().toISOString(),
-        error: 'ScreenshotOne returned non-PNG payload.',
+        error: `ScreenshotOne returned invalid ${format.toUpperCase()} payload.`,
       });
     }
 
     return Response.json({
       captured: true,
       status: 'captured',
-      mime_type: 'image/png',
+      format,
+      mime_type: format === 'jpeg' ? 'image/jpeg' : 'image/png',
       image_base64: buf.toString('base64'),
       captured_at: new Date().toISOString(),
       error: null,

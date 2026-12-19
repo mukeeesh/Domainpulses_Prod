@@ -74,13 +74,22 @@ const XLSX_HEADERS = [
   'Matched Indicator', 'Description', 'Published', 'Last Modified', 'Data Source', 'Advisory URL', 'References',
 ];
 
+function stripInvalidXmlChars(value: string): string {
+  let out = '';
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code === 0x09 || code === 0x0a || code === 0x0d || code >= 0x20) {
+      out += value[i];
+    }
+  }
+  return out;
+}
+
 export function rowsToXlsx(rows: CveExportRow[]): ArrayBuffer {
   // Minimal SpreadsheetML (XML) workbook — opens natively in Excel, Numbers, and Sheets
-  const esc = (s: string) => s
+  const esc = (s: string) => stripInvalidXmlChars(s)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    // strip control chars that are illegal in XML
-    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '');
+    .replace(/"/g, '&quot;');
 
   const cell = (v: string | number | null) => {
     if (v === null || v === '') return '<c/>';

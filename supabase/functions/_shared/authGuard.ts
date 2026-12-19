@@ -67,6 +67,47 @@ export async function assertUserEmailVerified(
   return null;
 }
 
+export async function assertUserPermission(
+  adminClient: SupabaseClient,
+  userId: string,
+  permissionColumn: "can_bulk_import" | "can_cve_scan" | "can_export_reports" | "can_brand_watch",
+  corsHeaders: Record<string, string>,
+): Promise<Response | null> {
+  const { data, error } = await adminClient
+    .from("profiles")
+    .select(`role, ${permissionColumn}`)
+    .eq("id", userId)
+    .maybeSingle();
+
+  if (error) {
+    const code = (error as { code?: string }).code ?? "";
+    const msg = (error.message ?? "").toLowerCase();
+    // Gracefully skip if the permissions migration has not yet been applied
+    if (code === "42703" || code === "PGRST204" || msg.includes("does not exist")) {
+      return null;
+    }
+    return new Response(
+      JSON.stringify({ error: "Unable to verify account permissions." }),
+      { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+    );
+  }
+
+  const row = data as Record<string, unknown> | null;
+  if (!row || row.role === "admin") return null;
+
+  if (row[permissionColumn] === false) {
+    return new Response(
+      JSON.stringify({
+        error: "This feature is not enabled for your account. Contact an administrator to request access.",
+        code: "PERMISSION_DENIED",
+      }),
+      { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+    );
+  }
+
+  return null;
+}
+
 /**
  * Verifies BOTH a valid JWT session AND backend email_verified=true status on profiles.
  * Returns either { caller } or { errorResponse } (401 or 403).

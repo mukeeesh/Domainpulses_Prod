@@ -398,6 +398,13 @@ export interface Profile {
   paid_until: string | null;
   verified_by_admin: boolean;
   verified_at: string | null;
+  domain_limit_override?: number | null;
+  can_bulk_import?: boolean;
+  can_cve_scan?: boolean;
+  can_export_reports?: boolean;
+  can_brand_watch?: boolean;
+  expired_marked_at?: string | null;
+  expired_reverify_deadline_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -598,6 +605,10 @@ export interface ScreenshotProviderConfig {
   env_var_name: string;
   fallback_provider: string;
   fallback_env_var: string;
+  fallback_enabled?: boolean;
+  browser_available?: boolean | null;
+  avg_capture_duration_ms?: number | null;
+  storage_bytes_used?: number | null;
   is_configured: boolean;
   last_test_status: 'valid' | 'invalid' | 'missing' | 'error' | null;
   last_tested_at: string | null;
@@ -608,10 +619,17 @@ export interface ScreenshotProviderConfig {
     captured_count?: number;
     failed_count?: number;
     last_30d_captured?: number;
+    playwright_captured_count?: number;
+    screenshotone_captured_count?: number;
+    avg_capture_duration_ms?: number | null;
+    storage_bytes_used?: number | null;
     provider_quota_remaining?: string | null;
     provider_quota_limit?: string | null;
     fallback_healthy?: boolean | null;
     fallback_error?: string | null;
+    last_test_capture_provider?: string | null;
+    last_test_capture_duration_ms?: number | null;
+    last_test_capture_size_bytes?: number | null;
   } | null;
   updated_at: string;
 }

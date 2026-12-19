@@ -8,6 +8,11 @@ const DEFAULT_ALLOWED_ORIGINS = [
   "http://127.0.0.1:5174",
 ];
 
+// Allow local dev/preview ports (3000, 4173-4179, 5173-5189, 8080) and
+// DomainPulses-only Netlify deploy/branch previews without opening arbitrary origins.
+const LOCAL_DEV_ORIGIN_RE = /^http:\/\/(?:localhost|127\.0\.0\.1)(?::(?:3000|417[3-9]|517[3-9]|518[0-9]|8080))?$/;
+const NETLIFY_PREVIEW_ORIGIN_RE = /^https:\/\/[a-z0-9-]+--domainpulses\.netlify\.app$/i;
+
 function getAllowedOrigins(): Set<string> {
   const allowed = new Set<string>(DEFAULT_ALLOWED_ORIGINS);
   const denoEnv = (globalThis as { Deno?: { env?: { get?: (k: string) => string | undefined } } }).Deno?.env;
@@ -19,10 +24,19 @@ function getAllowedOrigins(): Set<string> {
   return allowed;
 }
 
+function matchesAllowedOrigin(origin: string, allowed: Set<string>): boolean {
+  const normalized = origin.trim().replace(/\/+$/, "");
+  if (!normalized) return false;
+  return (
+    allowed.has(normalized) ||
+    LOCAL_DEV_ORIGIN_RE.test(normalized) ||
+    NETLIFY_PREVIEW_ORIGIN_RE.test(normalized)
+  );
+}
+
 export function isOriginAllowed(origin: string | null): boolean {
   if (!origin) return true; // Non-browser server-to-server / curl without Origin
-  const normalized = origin.trim().replace(/\/+$/, "");
-  return getAllowedOrigins().has(normalized);
+  return matchesAllowedOrigin(origin, getAllowedOrigins());
 }
 
 export function buildCorsHeaders(req: Request): Record<string, string> {
@@ -33,7 +47,7 @@ export function buildCorsHeaders(req: Request): Record<string, string> {
     "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Client-Info, Apikey",
     "Vary": "Origin",
   };
-  if (origin && allowed.has(origin)) {
+  if (origin && matchesAllowedOrigin(origin, allowed)) {
     headers["Access-Control-Allow-Origin"] = origin;
   }
   return headers;
