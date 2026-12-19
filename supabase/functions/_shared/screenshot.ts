@@ -27,6 +27,7 @@ export function isBlockedIpAddress(ipRaw: string): boolean {
       (a === 172 && b >= 16 && b <= 31) ||
       (a === 192 && b === 168) ||
       (a === 100 && b >= 64 && b <= 127) ||
+      (a === 198 && (b === 18 || b === 19)) ||
       a >= 224
     );
   }
@@ -37,7 +38,8 @@ export function isBlockedIpAddress(ipRaw: string): boolean {
     clean6.startsWith("fe80:") ||
     clean6.startsWith("fc") ||
     clean6.startsWith("fd") ||
-    clean6.startsWith("ff")
+    clean6.startsWith("ff") ||
+    clean6 === "fd00:ec2::254"
   ) {
     return true;
   }
@@ -47,16 +49,19 @@ export function isBlockedIpAddress(ipRaw: string): boolean {
 }
 
 export function isBlockedTargetHost(hostname: string): boolean {
-  const h = hostname.trim().toLowerCase();
+  const h = hostname.trim().toLowerCase().replace(/\.+$/, "");
   if (!h || !h.includes(".")) return true;
   if (
     h === "localhost" ||
     h === "localhost.localdomain" ||
     h === "metadata.google.internal" ||
+    h === "metadata.goog" ||
     h === "metadata" ||
+    h === "instance-data" ||
     h.endsWith(".local") ||
     h.endsWith(".internal") ||
-    h.endsWith(".localhost")
+    h.endsWith(".localhost") ||
+    h.endsWith(".home.arpa")
   ) {
     return true;
   }
@@ -251,8 +256,16 @@ export async function safePublicHttpFetch(
   };
 }
 
-function isPngSignature(bytes: Uint8Array): boolean {
+export function isPngSignature(bytes: Uint8Array): boolean {
   return bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+}
+
+export function isJpegSignature(bytes: Uint8Array): boolean {
+  return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+}
+
+export function isValidImageSignature(bytes: Uint8Array, format: "png" | "jpeg"): boolean {
+  return format === "jpeg" ? isJpegSignature(bytes) : isPngSignature(bytes);
 }
 
 function uint8ToBase64(bytes: Uint8Array): string {
@@ -273,35 +286,137 @@ function base64ToUint8Array(base64: string): Uint8Array {
   return bytes;
 }
 
+async function hmacSha256Hex(message: string, secret: string): Promise<string> {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(message));
+  return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export interface ScreenshotCaptureOptions {
+  format?: "png" | "jpeg";
+  fullPage?: boolean;
+  quality?: number;
+  viewportWidth?: number;
+  viewportHeight?: number;
+  timeoutMs?: number;
+}
+
 export interface ScreenshotCaptureOutcome {
   status: "captured" | "error_page_captured" | "failed" | "retry_scheduled";
-  provider: "screenshotone" | "playwright" | "none";
+  provider: "playwright" | "screenshotone" | "none";
   path: string | null;
   requestedAt: string;
   completedAt: string;
+  durationMs: number;
+  sizeBytes: number | null;
+  format: "png" | "jpeg";
   error: string | null;
   signedUrl: string | null;
   base64Png: string | null;
   transientRetryable: boolean;
 }
 
+export interface ScreenshotEnvConfig {
+  playwrightUrl: string;
+  playwrightSecret: string;
+  playwrightConfigured: boolean;
+  screenshotOneAccessKey: string;
+  screenshotOneSecretKey: string;
+  screenshotOneConfigured: boolean;
+}
+
+export function resolveScreenshotEnvConfig(): ScreenshotEnvConfig {
+  const envUrl = Deno.env.get("PLAYWRIGHT_SERVICE_URL")?.trim() || Deno.env.get("SCREENSHOT_SERVICE_URL")?.trim() || "";
+  const isScreenshotOneProxy = envUrl.includes("screenshotone.com");
+  const isNetlifyS1Proxy = envUrl.includes(".netlify/functions/");
+  const playwrightUrl = !isScreenshotOneProxy && !isNetlifyS1Proxy ? envUrl : "";
+  const playwrightSecret = Deno.env.get("PLAYWRIGHT_API_KEY")?.trim() || Deno.env.get("SCREENSHOT_API_KEY")?.trim() || "";
+
+  const directS1Key = Deno.env.get("SCREENSHOTONE_ACCESS_KEY")?.trim() ?? "";
+  const s1SecretKey = Deno.env.get("SCREENSHOTONE_SECRET_KEY")?.trim() ?? "";
+  const screenshotOneAccessKey = directS1Key || (isScreenshotOneProxy ? playwrightSecret : "");
+
+  return {
+    playwrightUrl,
+    playwrightSecret,
+    playwrightConfigured: Boolean(playwrightUrl && playwrightSecret),
+    screenshotOneAccessKey,
+    screenshotOneSecretKey: s1SecretKey,
+    screenshotOneConfigured: Boolean(screenshotOneAccessKey),
+  };
+}
+
+/**
+ * Signs a ScreenshotOne `/take` URL using HMAC-SHA256 when a secret key is configured.
+ */
+export async function buildSignedScreenshotOneUrl(params: {
+  targetUrl: string;
+  accessKey: string;
+  secretKey?: string;
+  format: "png" | "jpeg";
+  fullPage: boolean;
+  viewportWidth: number;
+  viewportHeight: number;
+  ignoreHostErrors: boolean;
+  timeoutSec?: number;
+}): Promise<{ url: string; headers: Record<string, string> }> {
+  const apiUrl = new URL("https://api.screenshotone.com/take");
+  apiUrl.searchParams.set("access_key", params.accessKey);
+  apiUrl.searchParams.set("url", params.targetUrl);
+  apiUrl.searchParams.set("format", params.format);
+  apiUrl.searchParams.set("viewport_width", String(params.viewportWidth));
+  apiUrl.searchParams.set("viewport_height", String(params.viewportHeight));
+  apiUrl.searchParams.set("full_page", params.fullPage ? "true" : "false");
+  apiUrl.searchParams.set("cache", "false");
+  apiUrl.searchParams.set("timeout", String(params.timeoutSec ?? 12));
+  apiUrl.searchParams.set("ignore_host_errors", params.ignoreHostErrors ? "true" : "false");
+
+  const secret = (params.secretKey ?? "").trim();
+  if (secret) {
+    const signature = await hmacSha256Hex(apiUrl.searchParams.toString(), secret);
+    apiUrl.searchParams.set("signature", signature);
+  }
+  return { url: apiUrl.toString(), headers: { "X-Access-Key": params.accessKey } };
+}
+
+export function buildUniqueScreenshotPath(
+  ownerId: string | null,
+  incidentRef: string,
+  format: "png" | "jpeg",
+): string {
+  const ownerFolder = ownerId ?? "unassigned";
+  const safeRef = incidentRef.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80) || "incident";
+  const uniqueSuffix = typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID().slice(0, 8)
+    : Math.random().toString(16).slice(2, 10);
+  return `${ownerFolder}/${safeRef}/${Date.now()}-${uniqueSuffix}.${format === "jpeg" ? "jpg" : "png"}`;
+}
+
 async function uploadScreenshotToPrivateBucket(
   admin: SupabaseClient,
   ownerId: string | null,
   incidentRef: string,
-  pngBytes: Uint8Array,
+  bytes: Uint8Array,
+  format: "png" | "jpeg",
 ): Promise<{ path: string | null; signedUrl: string | null; error: string | null }> {
-  if (pngBytes.length === 0) {
+  if (bytes.length === 0) {
     return { path: null, signedUrl: null, error: "Captured screenshot payload was empty" };
   }
-  if (pngBytes.length > MAX_SCREENSHOT_BYTES) {
-    return { path: null, signedUrl: null, error: `Screenshot exceeded 5 MiB size limit (${pngBytes.length} bytes)` };
+  if (bytes.length > MAX_SCREENSHOT_BYTES) {
+    return { path: null, signedUrl: null, error: `Screenshot exceeded 5 MiB size limit (${bytes.length} bytes)` };
   }
-  const ownerFolder = ownerId ?? "unassigned";
-  const storagePath = `${ownerFolder}/${incidentRef}/${Date.now()}.png`;
+  const storagePath = buildUniqueScreenshotPath(ownerId, incidentRef, format);
+  const contentType = format === "jpeg" ? "image/jpeg" : "image/png";
   const { error: uploadErr } = await admin.storage
     .from("incident-screenshots")
-    .upload(storagePath, pngBytes, { contentType: "image/png", upsert: false });
+    .upload(storagePath, bytes, { contentType, upsert: false });
 
   if (uploadErr) {
     return { path: null, signedUrl: null, error: `Screenshot storage upload failed: ${uploadErr.message}` };
@@ -314,50 +429,196 @@ async function uploadScreenshotToPrivateBucket(
   return { path: storagePath, signedUrl: signed?.signedUrl ?? null, error: null };
 }
 
-async function tryScreenshotOne(
+async function readFallbackEnabled(admin: SupabaseClient): Promise<boolean> {
+  try {
+    const { data, error } = await admin
+      .from("screenshot_provider_config")
+      .select("fallback_enabled")
+      .eq("id", 1)
+      .maybeSingle();
+    if (error || !data) return true;
+    return (data as { fallback_enabled?: boolean }).fallback_enabled !== false;
+  } catch {
+    return true;
+  }
+}
+
+async function tryPlaywrightPrimary(
+  targetUrl: string,
+  domainName: string,
+  incidentRef: string,
+  opts: Required<Pick<ScreenshotCaptureOptions, "format" | "fullPage" | "quality" | "viewportWidth" | "viewportHeight" | "timeoutMs">>,
+  env: ScreenshotEnvConfig,
+): Promise<{
+  ok: boolean;
+  isErrorPage: boolean;
+  transient: boolean;
+  bytes: Uint8Array | null;
+  durationMs: number;
+  error: string | null;
+}> {
+  const start = Date.now();
+  if (!env.playwrightConfigured) {
+    return {
+      ok: false,
+      isErrorPage: false,
+      transient: false,
+      bytes: null,
+      durationMs: 0,
+      error: "Self-hosted Playwright service is not configured (SCREENSHOT_SERVICE_URL / SCREENSHOT_API_KEY).",
+    };
+  }
+
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const resp = await fetch(env.playwrightUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Screenshot-Secret": env.playwrightSecret,
+        },
+        body: JSON.stringify({
+          url: targetUrl,
+          domain_name: domainName,
+          incident_ref: incidentRef,
+          format: opts.format,
+          quality: opts.quality,
+          viewport_width: opts.viewportWidth,
+          viewport_height: opts.viewportHeight,
+          full_page: opts.fullPage,
+          capture_error_page: true,
+          timeout_ms: opts.timeoutMs,
+        }),
+        signal: AbortSignal.timeout(Math.min(35000, opts.timeoutMs + 8000)),
+      });
+
+      if (!resp.ok) {
+        const txt = await resp.text();
+        const transient = resp.status === 429 || resp.status >= 500;
+        if (transient && attempt === 1) {
+          await new Promise((r) => setTimeout(r, 1000));
+          continue;
+        }
+        return {
+          ok: false,
+          isErrorPage: false,
+          transient,
+          bytes: null,
+          durationMs: Date.now() - start,
+          error: `Playwright HTTP ${resp.status}: ${txt.slice(0, 160)}`,
+        };
+      }
+
+      const body = await resp.json() as {
+        captured?: boolean;
+        status?: string;
+        image_base64?: string | null;
+        duration_ms?: number | null;
+        error?: string | null;
+      };
+      if (!body.captured || !body.image_base64) {
+        const blocked = /ssrf|blocked/i.test(body.error ?? "");
+        return {
+          ok: false,
+          isErrorPage: false,
+          transient: !blocked && attempt === 1,
+          bytes: null,
+          durationMs: body.duration_ms ?? Date.now() - start,
+          error: body.error ?? "Playwright service did not return an image.",
+        };
+      }
+
+      const bytes = base64ToUint8Array(body.image_base64);
+      if (!isValidImageSignature(bytes, opts.format)) {
+        return {
+          ok: false,
+          isErrorPage: false,
+          transient: false,
+          bytes: null,
+          durationMs: body.duration_ms ?? Date.now() - start,
+          error: `Playwright returned invalid ${opts.format.toUpperCase()} bytes.`,
+        };
+      }
+
+      return {
+        ok: true,
+        isErrorPage: body.status === "error_page_captured",
+        transient: false,
+        bytes,
+        durationMs: body.duration_ms ?? Date.now() - start,
+        error: body.error ?? null,
+      };
+    } catch (err) {
+      if (attempt === 1) {
+        await new Promise((r) => setTimeout(r, 1000));
+        continue;
+      }
+      return {
+        ok: false,
+        isErrorPage: false,
+        transient: true,
+        bytes: null,
+        durationMs: Date.now() - start,
+        error: `Playwright service error: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    isErrorPage: false,
+    transient: true,
+    bytes: null,
+    durationMs: Date.now() - start,
+    error: "Playwright capture exhausted retries.",
+  };
+}
+
+async function tryScreenshotOneFallback(
   targetUrl: string,
   ignoreHostErrors: boolean,
+  opts: Required<Pick<ScreenshotCaptureOptions, "format" | "fullPage" | "viewportWidth" | "viewportHeight" | "timeoutMs">>,
+  env: ScreenshotEnvConfig,
 ): Promise<{
   ok: boolean;
   bytes: Uint8Array | null;
   transient: boolean;
-  networkUnreachable: boolean;
+  quotaExhausted: boolean;
   quotaInfo: Record<string, string | null>;
+  durationMs: number;
   error: string | null;
 }> {
-  const serviceUrl = Deno.env.get("SCREENSHOT_SERVICE_URL")?.trim() ?? "";
-  const serviceSecret = Deno.env.get("SCREENSHOT_API_KEY")?.trim() ?? "";
-  const directKey = Deno.env.get("SCREENSHOTONE_ACCESS_KEY")?.trim() ?? "";
-  const isScreenshotOneUrl = serviceUrl.includes("screenshotone.com");
-  const accessKey = directKey || (isScreenshotOneUrl ? serviceSecret : "");
-
-  if (!accessKey) {
+  const start = Date.now();
+  if (!env.screenshotOneConfigured) {
     return {
       ok: false,
       bytes: null,
       transient: false,
-      networkUnreachable: true,
+      quotaExhausted: false,
       quotaInfo: {},
-      error: "ScreenshotOne access key is not configured (SCREENSHOTONE_ACCESS_KEY).",
+      durationMs: 0,
+      error: "ScreenshotOne fallback is not configured (SCREENSHOTONE_ACCESS_KEY).",
     };
   }
 
-  const endpointBase = isScreenshotOneUrl && serviceUrl ? serviceUrl : "https://api.screenshotone.com/take";
-  const apiUrl = new URL(endpointBase);
-  apiUrl.searchParams.set("url", targetUrl);
-  apiUrl.searchParams.set("format", "png");
-  apiUrl.searchParams.set("viewport_width", "1280");
-  apiUrl.searchParams.set("viewport_height", "720");
-  apiUrl.searchParams.set("cache", "false");
-  apiUrl.searchParams.set("timeout", "12");
-  apiUrl.searchParams.set("ignore_host_errors", ignoreHostErrors ? "true" : "false");
+  const { url: signedUrl, headers } = await buildSignedScreenshotOneUrl({
+    targetUrl,
+    accessKey: env.screenshotOneAccessKey,
+    secretKey: env.screenshotOneSecretKey,
+    format: opts.format,
+    fullPage: opts.fullPage,
+    viewportWidth: opts.viewportWidth,
+    viewportHeight: opts.viewportHeight,
+    ignoreHostErrors,
+    timeoutSec: Math.min(20, Math.max(5, Math.round(opts.timeoutMs / 1000))),
+  });
 
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
-      const resp = await fetch(apiUrl.toString(), {
+      const resp = await fetch(signedUrl, {
         method: "GET",
-        headers: { "X-Access-Key": accessKey },
-        signal: AbortSignal.timeout(15000),
+        headers,
+        signal: AbortSignal.timeout(Math.min(25000, opts.timeoutMs + 5000)),
       });
 
       const quotaInfo: Record<string, string | null> = {
@@ -368,17 +629,18 @@ async function tryScreenshotOne(
 
       if (resp.ok) {
         const buf = new Uint8Array(await resp.arrayBuffer());
-        if (!isPngSignature(buf)) {
+        if (!isValidImageSignature(buf, opts.format)) {
           return {
             ok: false,
             bytes: null,
             transient: false,
-            networkUnreachable: false,
+            quotaExhausted: false,
             quotaInfo,
-            error: "ScreenshotOne returned non-PNG response payload.",
+            durationMs: Date.now() - start,
+            error: `ScreenshotOne returned invalid ${opts.format.toUpperCase()} response payload.`,
           };
         }
-        return { ok: true, bytes: buf, transient: false, networkUnreachable: false, quotaInfo, error: null };
+        return { ok: true, bytes: buf, transient: false, quotaExhausted: false, quotaInfo, durationMs: Date.now() - start, error: null };
       }
 
       const txt = await resp.text();
@@ -392,8 +654,8 @@ async function tryScreenshotOne(
         if (txt) msg += `: ${txt.slice(0, 140)}`;
       }
 
-      const isTransient = resp.status === 429 || code === "concurrency_limit_reached" || code === "internal_application_error";
-      const isUnreachable = code === "name_not_resolved" || code === "network_error" || code === "timeout_error" || code === "host_returned_error";
+      const quotaExhausted = code === "screenshots_limit_reached";
+      const isTransient = !quotaExhausted && (resp.status === 429 || code === "concurrency_limit_reached" || code === "internal_application_error");
 
       if (isTransient && attempt === 1) {
         await new Promise((r) => setTimeout(r, 1500));
@@ -404,12 +666,12 @@ async function tryScreenshotOne(
         ok: false,
         bytes: null,
         transient: isTransient,
-        networkUnreachable: isUnreachable,
+        quotaExhausted,
         quotaInfo,
+        durationMs: Date.now() - start,
         error: msg,
       };
     } catch (err) {
-      const errMsg = err instanceof Error ? err.message : String(err);
       if (attempt === 1) {
         await new Promise((r) => setTimeout(r, 1200));
         continue;
@@ -418,9 +680,10 @@ async function tryScreenshotOne(
         ok: false,
         bytes: null,
         transient: true,
-        networkUnreachable: true,
+        quotaExhausted: false,
         quotaInfo: {},
-        error: `ScreenshotOne request error: ${errMsg}`,
+        durationMs: Date.now() - start,
+        error: `ScreenshotOne request error: ${err instanceof Error ? err.message : String(err)}`,
       };
     }
   }
@@ -429,91 +692,138 @@ async function tryScreenshotOne(
     ok: false,
     bytes: null,
     transient: true,
-    networkUnreachable: false,
+    quotaExhausted: false,
     quotaInfo: {},
-    error: "ScreenshotOne request exhausted retries",
+    durationMs: Date.now() - start,
+    error: "ScreenshotOne fallback exhausted retries.",
   };
 }
 
-async function tryPlaywrightFallback(
-  targetUrl: string,
-  domainName: string,
-  incidentRef: string,
+/**
+ * Raw capture helper used by Admin test captures (does not write to customer incidents or storage).
+ * Primary: Self-hosted Playwright. Optional fallback: ScreenshotOne (when enabled & configured).
+ */
+export async function captureScreenshotRaw(
+  admin: SupabaseClient,
+  params: {
+    domainUrl: string;
+    domainName?: string;
+    incidentRef?: string;
+    targetHttpStatus?: number | null;
+    options?: ScreenshotCaptureOptions;
+    forceAllowFallback?: boolean;
+  },
 ): Promise<{
   ok: boolean;
-  isErrorPage: boolean;
+  provider: "playwright" | "screenshotone" | "none";
+  status: "captured" | "error_page_captured" | "failed" | "retry_scheduled";
+  format: "png" | "jpeg";
   bytes: Uint8Array | null;
+  durationMs: number;
   error: string | null;
+  transientRetryable: boolean;
+  playwrightError: string | null;
+  fallbackError: string | null;
+  fallbackQuotaInfo: Record<string, string | null>;
 }> {
-  const serviceUrl = Deno.env.get("SCREENSHOT_SERVICE_URL")?.trim() ?? "";
-  const serviceSecret = Deno.env.get("SCREENSHOT_API_KEY")?.trim() ?? "";
-  if (!serviceUrl || !serviceSecret || serviceUrl.includes("screenshotone.com")) {
+  const format = params.options?.format === "jpeg" ? "jpeg" : "png";
+  const opts = {
+    format,
+    fullPage: Boolean(params.options?.fullPage),
+    quality: Math.max(20, Math.min(95, params.options?.quality ?? 85)),
+    viewportWidth: Math.max(320, Math.min(1920, params.options?.viewportWidth ?? 1280)),
+    viewportHeight: Math.max(240, Math.min(1440, params.options?.viewportHeight ?? 720)),
+    timeoutMs: Math.max(3000, Math.min(30000, params.options?.timeoutMs ?? 15000)),
+  };
+
+  const targetCheck = await validatePublicUrlAndDns(params.domainUrl);
+  if (!targetCheck.ok) {
     return {
       ok: false,
-      isErrorPage: false,
+      provider: "none",
+      status: "failed",
+      format,
       bytes: null,
-      error: serviceUrl.includes("screenshotone.com")
-        ? "Playwright fallback service is not configured separately."
-        : "Playwright / proxy service is not configured (SCREENSHOT_SERVICE_URL / SCREENSHOT_API_KEY).",
+      durationMs: 0,
+      error: `SSRF protection blocked screenshot URL: ${targetCheck.error}`,
+      transientRetryable: false,
+      playwrightError: null,
+      fallbackError: null,
+      fallbackQuotaInfo: {},
     };
   }
 
-  try {
-    const resp = await fetch(serviceUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Screenshot-Secret": serviceSecret,
-      },
-      body: JSON.stringify({
-        url: targetUrl,
-        domain_name: domainName,
-        incident_ref: incidentRef,
-        capture_error_page: true,
-      }),
-      signal: AbortSignal.timeout(15000),
-    });
-    if (!resp.ok) {
-      const txt = await resp.text();
-      return {
-        ok: false,
-        isErrorPage: false,
-        bytes: null,
-        error: `Playwright fallback HTTP ${resp.status}: ${txt.slice(0, 140)}`,
-      };
-    }
-    const body = await resp.json() as {
-      captured?: boolean;
-      status?: string;
-      image_base64?: string | null;
-      error?: string | null;
-    };
-    if (!body.captured || !body.image_base64) {
-      return {
-        ok: false,
-        isErrorPage: false,
-        bytes: null,
-        error: body.error ?? "Playwright service did not return an image",
-      };
-    }
-    const bytes = base64ToUint8Array(body.image_base64);
-    if (!isPngSignature(bytes)) {
-      return { ok: false, isErrorPage: false, bytes: null, error: "Playwright returned invalid PNG bytes" };
-    }
+  const env = resolveScreenshotEnvConfig();
+  const domainName = params.domainName ?? targetCheck.hostname;
+  const incidentRef = params.incidentRef ?? "TEST";
+
+  // 1. Primary: Self-Hosted Playwright (never disabled by ScreenshotOne quota errors)
+  const pw = await tryPlaywrightPrimary(targetCheck.url, domainName, incidentRef, opts, env);
+  if (pw.ok && pw.bytes) {
+    const isErrPage = pw.isErrorPage || (params.targetHttpStatus != null && params.targetHttpStatus >= 400);
     return {
       ok: true,
-      isErrorPage: body.status === "error_page_captured",
-      bytes,
-      error: body.error ?? null,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      isErrorPage: false,
-      bytes: null,
-      error: `Playwright fallback error: ${err instanceof Error ? err.message : String(err)}`,
+      provider: "playwright",
+      status: isErrPage ? "error_page_captured" : "captured",
+      format,
+      bytes: pw.bytes,
+      durationMs: pw.durationMs,
+      error: pw.error,
+      transientRetryable: false,
+      playwrightError: null,
+      fallbackError: null,
+      fallbackQuotaInfo: {},
     };
   }
+
+  // 2. Optional Fallback: ScreenshotOne (only when backend enables it and credentials are set)
+  const fallbackAllowed = params.forceAllowFallback ?? (await readFallbackEnabled(admin));
+  let s1Error: string | null = null;
+  let s1Transient = false;
+  let s1QuotaInfo: Record<string, string | null> = {};
+
+  if (fallbackAllowed && env.screenshotOneConfigured) {
+    const s1 = await tryScreenshotOneFallback(targetCheck.url, true, opts, env);
+    s1QuotaInfo = s1.quotaInfo;
+    if (s1.ok && s1.bytes) {
+      const isErrPage = params.targetHttpStatus != null && params.targetHttpStatus >= 400;
+      return {
+        ok: true,
+        provider: "screenshotone",
+        status: isErrPage ? "error_page_captured" : "captured",
+        format,
+        bytes: s1.bytes,
+        durationMs: s1.durationMs,
+        error: null,
+        transientRetryable: false,
+        playwrightError: pw.error,
+        fallbackError: null,
+        fallbackQuotaInfo: s1QuotaInfo,
+      };
+    }
+    s1Error = s1.error;
+    s1Transient = s1.transient;
+  } else if (!fallbackAllowed) {
+    s1Error = "ScreenshotOne fallback is disabled by admin configuration.";
+  }
+
+  const combinedError = [pw.error, s1Error].filter(Boolean).join(" | ");
+  const hasAnyProvider = env.playwrightConfigured || (fallbackAllowed && env.screenshotOneConfigured);
+  const retryable = hasAnyProvider && (pw.transient || s1Transient);
+
+  return {
+    ok: false,
+    provider: env.playwrightConfigured ? "playwright" : (fallbackAllowed && env.screenshotOneConfigured ? "screenshotone" : "none"),
+    status: retryable ? "retry_scheduled" : "failed",
+    format,
+    bytes: null,
+    durationMs: pw.durationMs,
+    error: combinedError || "No screenshot provider configured.",
+    transientRetryable: retryable,
+    playwrightError: pw.error,
+    fallbackError: s1Error,
+    fallbackQuotaInfo: s1QuotaInfo,
+  };
 }
 
 export async function captureIncidentScreenshot(
@@ -524,101 +834,71 @@ export async function captureIncidentScreenshot(
     ownerId: string | null;
     incidentRef: string;
     targetHttpStatus: number | null;
+    options?: ScreenshotCaptureOptions;
   },
 ): Promise<ScreenshotCaptureOutcome> {
   const requestedAt = new Date().toISOString();
+  const raw = await captureScreenshotRaw(admin, {
+    domainUrl: params.domainUrl,
+    domainName: params.domainName,
+    incidentRef: params.incidentRef,
+    targetHttpStatus: params.targetHttpStatus,
+    options: params.options,
+  });
 
-  const targetCheck = await validatePublicUrlAndDns(params.domainUrl);
-  if (!targetCheck.ok) {
-    return {
-      status: "failed",
-      provider: "none",
-      path: null,
-      requestedAt,
-      completedAt: new Date().toISOString(),
-      error: `SSRF protection blocked screenshot URL: ${targetCheck.error}`,
-      signedUrl: null,
-      base64Png: null,
-      transientRetryable: false,
-    };
-  }
-
-  // 1. Primary: ScreenshotOne (cache=false, ignore_host_errors=true)
-  const s1 = await tryScreenshotOne(targetCheck.url, true);
-  if (s1.ok && s1.bytes) {
-    const uploaded = await uploadScreenshotToPrivateBucket(admin, params.ownerId, params.incidentRef, s1.bytes);
+  if (raw.ok && raw.bytes) {
+    const uploaded = await uploadScreenshotToPrivateBucket(
+      admin,
+      params.ownerId,
+      params.incidentRef,
+      raw.bytes,
+      raw.format,
+    );
     const completedAt = new Date().toISOString();
     if (uploaded.path) {
       return {
-        status: params.targetHttpStatus !== null && params.targetHttpStatus >= 400 ? "error_page_captured" : "captured",
-        provider: "screenshotone",
+        status: raw.status === "error_page_captured" ? "error_page_captured" : "captured",
+        provider: raw.provider,
         path: uploaded.path,
         requestedAt,
         completedAt,
-        error: null,
+        durationMs: raw.durationMs,
+        sizeBytes: raw.bytes.length,
+        format: raw.format,
+        error: raw.error,
         signedUrl: uploaded.signedUrl,
-        base64Png: uint8ToBase64(s1.bytes),
+        base64Png: uint8ToBase64(raw.bytes),
         transientRetryable: false,
       };
     }
     return {
       status: "failed",
-      provider: "screenshotone",
+      provider: raw.provider,
       path: null,
       requestedAt,
       completedAt,
+      durationMs: raw.durationMs,
+      sizeBytes: raw.bytes.length,
+      format: raw.format,
       error: uploaded.error,
       signedUrl: null,
       base64Png: null,
       transientRetryable: false,
     };
   }
-
-  // 2. Fallback: Server-side Playwright service (especially for unreachable hosts returning browser error page)
-  const pw = await tryPlaywrightFallback(targetCheck.url, params.domainName, params.incidentRef);
-  if (pw.ok && pw.bytes) {
-    const uploaded = await uploadScreenshotToPrivateBucket(admin, params.ownerId, params.incidentRef, pw.bytes);
-    const completedAt = new Date().toISOString();
-    if (uploaded.path) {
-      return {
-        status: pw.isErrorPage ? "error_page_captured" : "captured",
-        provider: "playwright",
-        path: uploaded.path,
-        requestedAt,
-        completedAt,
-        error: pw.error,
-        signedUrl: uploaded.signedUrl,
-        base64Png: uint8ToBase64(pw.bytes),
-        transientRetryable: false,
-      };
-    }
-    return {
-      status: "failed",
-      provider: "playwright",
-      path: null,
-      requestedAt,
-      completedAt,
-      error: uploaded.error,
-      signedUrl: null,
-      base64Png: null,
-      transientRetryable: false,
-    };
-  }
-
-  // 3. Honest failure reporting (retry_scheduled only on transient provider issues)
-  const combinedError = [s1.error, pw.error].filter(Boolean).join(" | ");
-  const hasAnyProvider = Boolean(Deno.env.get("SCREENSHOTONE_ACCESS_KEY")?.trim()) ||
-    Boolean(Deno.env.get("SCREENSHOT_SERVICE_URL")?.trim() && Deno.env.get("SCREENSHOT_API_KEY")?.trim());
 
   return {
-    status: s1.transient && hasAnyProvider ? "retry_scheduled" : "failed",
-    provider: Deno.env.get("SCREENSHOTONE_ACCESS_KEY")?.trim() ? "screenshotone" : "none",
+    status: raw.status,
+    provider: raw.provider,
     path: null,
     requestedAt,
     completedAt: new Date().toISOString(),
-    error: combinedError || "No screenshot provider configured.",
+    durationMs: raw.durationMs,
+    sizeBytes: null,
+    format: raw.format,
+    error: raw.error,
     signedUrl: null,
     base64Png: null,
-    transientRetryable: s1.transient && hasAnyProvider,
+    transientRetryable: raw.transientRetryable,
   };
 }

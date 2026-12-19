@@ -1,4 +1,4 @@
-import { Link2, Mail, Shield, ExternalLink } from 'lucide-react';
+import { Mail, Shield } from 'lucide-react';
 
 export function Footer() {
   const year = new Date().getFullYear();
@@ -18,8 +18,8 @@ export function Footer() {
             <ul className="mt-2 space-y-1.5 text-sm">
               <li><a href="#about" className="dark:text-slate-400 text-slate-600 hover:dark:text-white hover:text-slate-900">Contact Us</a></li>
               <li>
-                <a href="mailto:info@domainpulses.com" className="inline-flex items-center gap-1 dark:text-slate-400 text-slate-600 hover:dark:text-white hover:text-slate-900">
-                  <Mail className="h-3 w-3" /> info@domainpulses.com
+                <a href="mailto:support@domainpulses.com" className="inline-flex items-center gap-1 dark:text-slate-400 text-slate-600 hover:dark:text-white hover:text-slate-900">
+                  <Mail className="h-3 w-3" /> support@domainpulses.com
                 </a>
               </li>
             </ul>

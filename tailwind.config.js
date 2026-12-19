@@ -58,11 +58,28 @@ export default {
           800: '#991b1b',
           900: '#7f1d1d',
         },
+        gold: {
+          50: '#fcf8ec',
+          100: '#f7ecc8',
+          200: '#eed894',
+          300: '#e2bf5f',
+          400: '#d4af37',
+          500: '#b89020',
+          600: '#967016',
+          700: '#765412',
+          800: '#5d4212',
+          900: '#49330f',
+          950: '#2a1d07',
+        },
       },
       animation: {
         'fade-in': 'fadeIn 0.3s ease-out',
         'slide-up': 'slideUp 0.3s ease-out',
         'pulse-ring': 'pulseRing 2s cubic-bezier(0.4, 0, 0.6, 1) infinite',
+        'modal-pop': 'modalPop 0.36s cubic-bezier(0.16, 1, 0.3, 1)',
+        'float-gentle': 'floatGentle 3.2s ease-in-out infinite',
+        'shimmer-x': 'shimmerX 3.5s linear infinite',
+        'radar-sweep': 'radarSweep 4.5s linear infinite',
       },
       keyframes: {
         fadeIn: {
@@ -76,6 +93,22 @@ export default {
         pulseRing: {
           '0%, 100%': { opacity: '1' },
           '50%': { opacity: '0.5' },
+        },
+        modalPop: {
+          '0%': { opacity: '0', transform: 'scale(0.92) translateY(16px)' },
+          '100%': { opacity: '1', transform: 'scale(1) translateY(0)' },
+        },
+        floatGentle: {
+          '0%, 100%': { transform: 'translateY(0)' },
+          '50%': { transform: 'translateY(-4px)' },
+        },
+        shimmerX: {
+          '0%': { backgroundPosition: '0% 50%' },
+          '100%': { backgroundPosition: '200% 50%' },
+        },
+        radarSweep: {
+          '0%': { transform: 'rotate(0deg)' },
+          '100%': { transform: 'rotate(360deg)' },
         },
       },
     },

@@ -8,7 +8,7 @@ import type { Domain, DomainIntel, BrandAbuseAlert, BrandKeyword, BrandWatchDoma
 import {
   fetchDomainIntel, lookupDomainIntel, fetchBrandAbuseAlerts, getAlertEmail, setAlertEmail, sendTestAlertEmail,
   fetchBrandKeywords, addBrandKeyword, deleteBrandKeyword, fetchBrandWatchDomains, updateInvestigationStatus,
-  fetchBrandWatchRuns, runBrandWatch, fetchDomains, addDomain, DuplicateDomainError, normalizeAndValidateBrandKeyword,
+  fetchBrandWatchRuns, runBrandWatch, fetchDomains, addDomain, DuplicateDomainError, isDomainLimitError, MAX_MONITORED_DOMAINS_PER_USER, normalizeAndValidateBrandKeyword,
 } from '@/lib/api';
 import { useApp, type TimeZoneOption } from '@/lib/theme';
 import { formatTimestamp, formatTimestampShort } from '@/lib/format';
@@ -162,7 +162,7 @@ export function DomainIntelPanel({ domain, defaultTab = 'whois', onIntelUpdated 
             {activeTab === 'traceroute' && <TracerouteTab data={intel.traceroute} />}
             {activeTab === 'reputation' && <ReputationTab intel={intel} domain={domain} tz={timeZone} />}
             {activeTab === 'brand' && <BrandAbuseTab domain={domain} />}
-            {activeTab === 'watch' && <BrandWatchTab />}
+            {activeTab === 'watch' && <BrandWatchTab domain={domain} />}
             {activeTab === 'preview' && (
               <PreviewTab
                 data={intel.site_preview}
@@ -841,11 +841,11 @@ function BrandAbuseTab({ domain }: { domain: Domain }) {
       {alerts === null ? (
         <p className="py-4 text-center text-sm text-slate-500">Run a lookup to scan for brand abuse.</p>
       ) : alerts.length === 0 ? (
-        <div className="rounded-lg border border-accent-500/20 bg-accent-500/5 py-6 text-center">
-          <ShieldAlert className="mx-auto h-6 w-6 text-accent-400" />
-          <p className="mt-2 text-sm text-slate-400">No brand abuse detected for this domain.</p>
-          <p className="mt-1 text-xs text-slate-600">
-            Typosquatting, keyword, and impersonation checks run on every domain lookup.
+        <div className="rounded-lg border border-accent-500/25 bg-accent-500/10 py-6 text-center">
+          <ShieldCheck className="mx-auto h-6 w-6 text-accent-400" />
+          <p className="mt-2 text-sm font-semibold text-accent-300">Clean — no brand abuse detected for {domain.name}.</p>
+          <p className="mt-1 text-xs text-slate-400">
+            Typosquatting, keyword, and impersonation scans &amp; alerts run every 30 min.
           </p>
         </div>
       ) : (
@@ -1092,8 +1092,40 @@ function classificationStyle(c: BrandWatchDomain['classification']) {
   }
 }
 
-function BrandWatchTab() {
+const MULTI_PART_TLDS = new Set([
+  'co.uk', 'org.uk', 'ac.uk', 'gov.uk', 'com.au', 'net.au', 'org.au',
+  'co.in', 'gov.in', 'net.in', 'org.in', 'com.cn', 'org.cn', 'gov.cn',
+  'com.br', 'com.mx', 'co.jp', 'co.kr', 'co.nz', 'co.za', 'com.sg',
+]);
+
+function normalizeDomainHost(raw: string): string {
+  return raw.trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0].replace(/^www\./, '').replace(/\.$/, '');
+}
+
+function extractDomainBrandLabel(hostname: string): string {
+  const parts = normalizeDomainHost(hostname).split('.').filter(Boolean);
+  if (parts.length <= 1) return parts[0] ?? '';
+  if (parts.length >= 3) {
+    const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
+    if (MULTI_PART_TLDS.has(lastTwo)) {
+      return parts[parts.length - 3] ?? parts[0];
+    }
+  }
+  return parts[parts.length - 2] ?? parts[0];
+}
+
+function matchesDomainScope(rawValue: string, domainHost: string, brandLabel: string): boolean {
+  const val = rawValue.trim().toLowerCase().replace(/^www\./, '');
+  if (!val) return false;
+  if (val === domainHost || val === brandLabel) return true;
+  if (val.endsWith(`.${domainHost}`) || domainHost.endsWith(`.${val}`)) return true;
+  return extractDomainBrandLabel(val) === brandLabel && brandLabel.length >= 3 && val.includes('.');
+}
+
+function BrandWatchTab({ domain }: { domain: Domain }) {
   const { timeZone } = useApp();
+  const domainHost = normalizeDomainHost(domain.name);
+  const brandLabel = extractDomainBrandLabel(domainHost);
   const [keywords, setKeywords] = useState<BrandKeyword[]>([]);
   const [domains, setDomains] = useState<BrandWatchDomain[]>([]);
   const [monitoredNames, setMonitoredNames] = useState<Set<string>>(new Set());
@@ -1118,8 +1150,15 @@ function BrandWatchTab() {
         fetchBrandWatchRuns(5),
         fetchDomains(),
       ]);
-      setKeywords(kw);
-      setDomains(dm);
+      const scopedKw = kw.filter((k) => matchesDomainScope(k.keyword, domainHost, brandLabel));
+      const scopedKwSet = new Set(scopedKw.map((k) => k.keyword.trim().toLowerCase()));
+      const scopedDm = dm.filter(
+        (d) =>
+          scopedKwSet.has(d.matched_keyword.trim().toLowerCase()) ||
+          matchesDomainScope(d.matched_keyword, domainHost, brandLabel),
+      );
+      setKeywords(scopedKw);
+      setDomains(scopedDm);
       setRuns(runList);
       setMonitoredNames(new Set(userDomains.map((d) => d.name.toLowerCase())));
       setError(null);
@@ -1134,7 +1173,8 @@ function BrandWatchTab() {
       await load();
       setLoading(false);
     })();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [domain.id, domain.name]);
 
   const handleAddKeyword = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -1147,8 +1187,12 @@ function BrandWatchTab() {
       setKwError(err instanceof Error ? err.message : 'Invalid keyword');
       return;
     }
+    if (!matchesDomainScope(normalized, domainHost, brandLabel)) {
+      setKwError(`This view is scoped to ${domainHost}. Enter ${domainHost} or its brand term ("${brandLabel}").`);
+      return;
+    }
     if (keywords.some((k) => k.keyword.trim().toLowerCase() === normalized)) {
-      setKwError(`"${normalized}" is already in your watched keywords.`);
+      setKwError(`"${normalized}" is already in your watched keywords for ${domainHost}.`);
       return;
     }
     setAdding(true);
@@ -1183,7 +1227,12 @@ function BrandWatchTab() {
     setError(null);
     setScanMsg(null);
     try {
-      const res = await runBrandWatch();
+      let targetKeyword = keywords[0]?.keyword;
+      if (!targetKeyword) {
+        await addBrandKeyword(domainHost);
+        targetKeyword = domainHost;
+      }
+      const res = await runBrandWatch(targetKeyword);
       await load();
       const durText = typeof res.duration_ms === 'number' ? ` in ${(res.duration_ms / 1000).toFixed(1)}s` : '';
       const errNote = res.api_errors.length > 0 ? ` · ${res.api_errors.length} source warning(s)` : '';
@@ -1193,7 +1242,7 @@ function BrandWatchTab() {
         ? ` — email not sent: ${res.email.error}`
         : '';
       setScanMsg(
-        `Scan ${res.status}${durText}: ${res.keywords_scanned} keyword(s), ${res.results_retrieved} cert record(s) retrieved, ${res.scanned} unique hostname(s), ${res.newFindings} new discovery${res.newFindings === 1 ? '' : 'ies'}${errNote}${emailNote}`,
+        `Scan ${res.status} for ${targetKeyword}${durText}: ${res.results_retrieved} cert record(s) retrieved, ${res.scanned} unique hostname(s), ${res.newFindings} new discovery${res.newFindings === 1 ? '' : 'ies'}${errNote}${emailNote}`,
       );
     } catch (err) {
       await load();
@@ -1224,6 +1273,14 @@ function BrandWatchTab() {
       if (err instanceof DuplicateDomainError) {
         setMonitoredNames((prev) => new Set([...prev, hostname.toLowerCase()]));
         setMonitorAck({ ok: true, text: `${hostname} is already monitored in your account.` });
+      } else if (isDomainLimitError(err)) {
+        const msg = err instanceof Error ? err.message : '';
+        setMonitorAck({
+          ok: false,
+          text: /maximum of \d+ monitored domains/i.test(msg)
+            ? `${msg} Remove an existing domain or upgrade to Paid (up to 50) before adding ${hostname}.`
+            : `Monitoring Limit Reached: you can monitor a maximum of ${MAX_MONITORED_DOMAINS_PER_USER} domains on verified Free (5 unverified/expired, up to 50 on Active Paid). Remove an existing domain before adding ${hostname}.`,
+        });
       } else {
         setMonitorAck({ ok: false, text: err instanceof Error ? err.message : `Failed to add ${hostname}` });
       }
@@ -1258,22 +1315,25 @@ function BrandWatchTab() {
       <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-4">
         <div className="flex flex-col gap-3 border-b border-slate-800/80 pb-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <div className="flex items-center gap-2 text-sm font-semibold text-white">
-              <Radar className="h-4 w-4 text-primary-400" />
-              <span>Watched Keywords ({keywords.length})</span>
+            <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-white">
+              <Radar className="h-4 w-4 text-accent-400" />
+              <span>Brand Abuse &amp; Typosquatting Watch — {domainHost}</span>
+              <span className="inline-flex items-center gap-1 rounded-full bg-accent-500/15 px-2 py-0.5 text-[10px] font-semibold text-accent-300">
+                <CheckCircle2 className="h-3 w-3" /> Auto-alert every 30 min
+              </span>
             </div>
             <p className="mt-0.5 text-xs text-slate-400">
-              Monitor brand terms and domains across public Certificate Transparency logs (crt.sh &amp; CertSpotter).
+              Scoped strictly to <span className="font-mono text-slate-200">{domainHost}</span> across Certificate Transparency logs (crt.sh &amp; CertSpotter).
             </p>
           </div>
           <button
             type="button"
             onClick={handleScan}
-            disabled={scanning || keywords.length === 0}
+            disabled={scanning}
             className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg bg-primary-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-primary-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {scanning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}
-            {scanning ? 'Scanning CT Logs...' : 'Scan Now'}
+            {scanning ? 'Scanning CT Logs...' : keywords.length === 0 ? `Watch & Scan ${domainHost}` : 'Scan Now'}
           </button>
         </div>
 
@@ -1312,7 +1372,7 @@ function BrandWatchTab() {
               setNewKeyword(e.target.value);
               if (kwError) setKwError(null);
             }}
-            placeholder="Add brand keyword or domain (e.g. morningstar or example.com)"
+            placeholder={`Add ${domainHost} or brand term (e.g. ${brandLabel})`}
             aria-label="New brand keyword"
             className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 outline-none transition-colors focus:border-primary-500"
           />
@@ -1359,7 +1419,9 @@ function BrandWatchTab() {
         <div className="border-t border-slate-800/80 pt-3">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="font-semibold text-slate-300">Scan History</span>
-            <span className="text-[11px] text-slate-500">Auto-scans every 6 hours</span>
+            <span className="inline-flex items-center gap-1 rounded bg-accent-500/10 px-2 py-0.5 text-[11px] font-medium text-accent-300">
+              <CheckCircle2 className="h-3 w-3" /> Auto-scans &amp; alerts every 30 min
+            </span>
           </div>
           {!lastRun ? (
             <p className="text-xs text-slate-500">No Brand Watch scans recorded yet. Click Scan Now to search Certificate Transparency logs.</p>
@@ -1454,16 +1516,26 @@ function BrandWatchTab() {
         </div>
 
         {shown.length === 0 ? (
-          <div className="rounded-xl border border-slate-800 bg-slate-950/40 py-8 text-center">
-            <Radar className="mx-auto h-6 w-6 text-slate-600" />
-            <p className="mt-2 text-sm text-slate-400">
+          <div className={`rounded-xl border py-8 text-center ${
+            lastRun && lastRun.status === 'completed'
+              ? 'border-accent-500/25 bg-accent-500/10'
+              : 'border-slate-800 bg-slate-950/40'
+          }`}>
+            {lastRun && lastRun.status === 'completed' ? (
+              <ShieldCheck className="mx-auto h-6 w-6 text-accent-400" />
+            ) : (
+              <Radar className="mx-auto h-6 w-6 text-slate-600" />
+            )}
+            <p className={`mt-2 text-sm ${lastRun && lastRun.status === 'completed' ? 'font-semibold text-accent-300' : 'text-slate-400'}`}>
               {filter === 'attention'
-                ? 'Nothing needs attention — all high-risk discoveries are triaged.'
+                ? `All clear — no high-risk typosquatting alerts pending for ${domainHost}.`
                 : filter === 'new'
-                ? 'No untriaged new discoveries.'
+                ? `No untriaged new discoveries for ${domainHost}.`
                 : filter === 'monitored'
-                ? 'None of the discovered domains are currently in your monitored list.'
-                : 'No domains discovered yet. Run a scan to search certificate logs.'}
+                ? `None of the discovered domains for ${domainHost} are in your monitored list.`
+                : lastRun && lastRun.status === 'completed'
+                ? `No typosquatting or abuse domains detected for ${domainHost}.`
+                : `No discoveries yet for ${domainHost}. Run a scan to check Certificate Transparency logs.`}
             </p>
           </div>
         ) : (

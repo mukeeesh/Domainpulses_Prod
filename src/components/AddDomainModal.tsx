@@ -1,15 +1,16 @@
 import { useState } from 'react';
 import { X, Loader2, Globe, Mail } from 'lucide-react';
-import { addDomain, userFacingError } from '@/lib/api';
+import { addDomain, isDomainLimitError, userFacingError } from '@/lib/api';
 import { normalizeUrl, extractDomainName } from '@/lib/format';
 import type { Domain } from '@/lib/supabase';
 
 interface AddDomainModalProps {
   onClose: () => void;
   onAdded: (domain: Domain) => void;
+  onLimitReached?: (attemptedDomain: string) => void;
 }
 
-export function AddDomainModal({ onClose, onAdded }: AddDomainModalProps) {
+export function AddDomainModal({ onClose, onAdded, onLimitReached }: AddDomainModalProps) {
   const [input, setInput] = useState('');
   const [alertEmail, setAlertEmail] = useState('');
   const [loading, setLoading] = useState(false);
@@ -30,6 +31,13 @@ export function AddDomainModal({ onClose, onAdded }: AddDomainModalProps) {
       onAdded(added);
       onClose();
     } catch (err) {
+      if (isDomainLimitError(err)) {
+        if (onLimitReached) {
+          onLimitReached(previewName || trimmed);
+          onClose();
+          return;
+        }
+      }
       setError(userFacingError(err, err instanceof Error ? err.message : 'Could not save this domain. Please try again.'));
     } finally {
       setLoading(false);

@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "lint": "eslint .",
+    "lint": "eslint src netlify scripts supabase tests eslint.config.js vite.config.ts tailwind.config.js postcss.config.js",
     "preview": "vite preview",
     "test": "node scripts/run-tests.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.app.json"

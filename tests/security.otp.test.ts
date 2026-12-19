@@ -545,8 +545,18 @@ test('10b. Frontend postVerificationEndpoint distinguishes Failed to fetch / 404
 
 test('10c. CORS helper restricts origins to configured frontend domains and validates JSON content-type', () => {
   assert.equal(isOriginAllowed('https://domainpulses.netlify.app'), true);
+  assert.equal(isOriginAllowed('https://deploy-preview-42--domainpulses.netlify.app'), true);
   assert.equal(isOriginAllowed('http://localhost:5173'), true);
+  assert.equal(isOriginAllowed('http://localhost:5175'), true);
+  assert.equal(isOriginAllowed('http://localhost:4173'), true);
+  assert.equal(isOriginAllowed('https://evil.netlify.app'), false);
   assert.equal(isOriginAllowed('https://evil.attacker.example'), false);
+
+  const previewReq = new Request('https://example.supabase.co/functions/v1/auth-signup', {
+    method: 'OPTIONS',
+    headers: { Origin: 'http://localhost:5175', 'Content-Type': 'application/json' },
+  });
+  assert.equal(buildCorsHeaders(previewReq)['Access-Control-Allow-Origin'], 'http://localhost:5175');
 
   const prodReq = new Request('https://example.supabase.co/functions/v1/auth-otp', {
     method: 'OPTIONS',

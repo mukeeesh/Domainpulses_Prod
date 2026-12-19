@@ -1,49 +1,135 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Users, Loader2, AlertCircle, ShieldCheck, ShieldX, Mail, RefreshCw, Save,
-  Trash2, X, ShieldAlert, History, Crown, UserCheck, Camera, CheckCircle2, KeyRound, ExternalLink,
+  Trash2, X, ShieldAlert, History, Crown, UserCheck, Camera, CheckCircle2, KeyRound,
+  GitBranch, ArrowUpRight, Send, Search, RotateCcw,
 } from 'lucide-react';
 import {
-  fetchProfiles, setMembership, adminDeleteUser, fetchAdminAuditLogs,
+  fetchProfiles, setMembership, adminDeleteUser, adminSendVerificationLinks, fetchAdminAuditLogs,
   updateFounderProfile, fetchFounderProfile,
-  fetchScreenshotConfigStatus, testScreenshotProviderConnection, type ScreenshotConfigStatusResponse,
+  fetchScreenshotConfigStatus, testScreenshotProviderConnection, captureTestScreenshot, setScreenshotFallbackEnabled, type ScreenshotConfigStatusResponse,
   fetchApiVoidConfigStatus, testApiVoidAuth, testApiVoidParkedDomain, type ApiVoidConfigStatusResponse,
 } from '@/lib/api';
+import { bulkUpdateUserPermissions, sortAdminUsers, type AdminUserSortMode } from '@/lib/adminMonitoringApi';
 import type { AdminAuditLog, Profile, MembershipStatus, FounderProfile } from '@/lib/supabase';
+import { isActivePaidProfile, getMembershipBadgeLabel } from '@/lib/membership';
 import { useApp } from '@/lib/theme';
-import { formatTimestamp, formatRelativeTime } from '@/lib/format';
+import { formatTimestamp, formatTimestampShort, formatRelativeTime } from '@/lib/format';
 import { EmailAlertsDashboard } from '@/components/EmailAlertsDashboard';
+import { AdminMonitoringTree } from '@/components/AdminMonitoringTree';
+import { AdminUserDetailPage } from '@/components/AdminUserDetailPage';
+import { AdminPermissionsModal, type SelectableAdminUser } from '@/components/AdminPermissionsModal';
+import { getEffectiveDomainLimit } from '@/lib/domainLimit';
 
-export function AdminPage() {
-  const [tab, setTab] = useState<'members' | 'alerts' | 'screenshot' | 'apivoid' | 'founder'>('members');
+export type AdminTab = 'tree' | 'members' | 'alerts' | 'screenshot' | 'apivoid' | 'founder';
+
+interface AdminPageProps {
+  initialTab?: AdminTab;
+  selectedUserId?: string | null;
+  selectedDomainId?: string | null;
+  onNavigateHash?: (hash: string) => void;
+}
+
+export function AdminPage({
+  initialTab = 'tree',
+  selectedUserId = null,
+  selectedDomainId = null,
+  onNavigateHash,
+}: AdminPageProps) {
+  const { isAdmin } = useApp();
+  const [tab, setTab] = useState<AdminTab>(initialTab);
+
+  useEffect(() => {
+    if (initialTab) setTab(initialTab);
+  }, [initialTab]);
+
+  const navigateHash = (hash: string) => {
+    if (onNavigateHash) {
+      onNavigateHash(hash);
+    } else {
+      window.location.hash = hash;
+    }
+  };
+
+  // Defence-in-depth guard: backend RPCs and RLS strictly enforce is_admin() independently.
+  if (!isAdmin) {
+    return (
+      <div className="mx-auto max-w-2xl px-4 py-16 sm:px-6">
+        <div className="flex items-start gap-3 rounded-2xl border border-error-500/25 bg-error-500/10 p-6 text-sm text-error-600 dark:text-error-400">
+          <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0" />
+          <div>
+            <h1 className="font-bold">Administrator Access Required</h1>
+            <p className="mt-1 text-xs">
+              You do not have permission to view the administration tree or other users&apos; monitoring data.
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (selectedUserId) {
+    return (
+      <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
+        <AdminUserDetailPage
+          userId={selectedUserId}
+          initialDomainId={selectedDomainId}
+          onBack={() => navigateHash('admin')}
+          onSelectDomain={(domainId) =>
+            navigateHash(
+              domainId
+                ? `admin/users/${encodeURIComponent(selectedUserId)}/domains/${encodeURIComponent(domainId)}`
+                : `admin/users/${encodeURIComponent(selectedUserId)}`,
+            )
+          }
+        />
+      </div>
+    );
+  }
+
   return (
-    <div className="mx-auto max-w-6xl px-4 py-10 sm:px-6">
+    <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
       <h1 className="text-2xl font-bold dark:text-white text-slate-900">Admin Panel</h1>
       <div className="mt-5 flex flex-wrap gap-2">
-        {(['members', 'alerts', 'screenshot', 'apivoid', 'founder'] as const).map((t) => (
+        {(['tree', 'members', 'alerts', 'screenshot', 'apivoid', 'founder'] as const).map((t) => (
           <button
             key={t}
-            onClick={() => setTab(t)}
-            className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
-              tab === t
-                ? 'bg-primary-600 text-white'
-                : 'dark:text-slate-400 dark:hover:bg-slate-800 text-slate-600 hover:bg-slate-100'
-            }`}
+            onClick={() => {
+              setTab(t);
+              navigateHash(t === 'tree' ? 'admin' : `admin?tab=${t}`);
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${tab === t
+              ? 'bg-primary-600 text-white'
+              : 'dark:text-slate-400 dark:hover:bg-slate-800 text-slate-600 hover:bg-slate-100'
+              }`}
           >
-            {t === 'members'
-              ? 'Memberships'
-              : t === 'alerts'
-              ? 'Email Alerts'
-              : t === 'screenshot'
-              ? 'Screenshot API'
-              : t === 'apivoid'
-              ? 'APIVoid API'
-              : 'Founder Profile'}
+            {t === 'tree' && <GitBranch className="h-3.5 w-3.5" />}
+            {t === 'tree'
+              ? 'User Tree'
+              : t === 'members'
+                ? 'User Management'
+                : t === 'alerts'
+                  ? 'Email Alerts'
+                  : t === 'screenshot'
+                    ? 'Screenshot API'
+                    : t === 'apivoid'
+                      ? 'APIVoid API'
+                      : 'Founder Profile'}
           </button>
         ))}
       </div>
       <div className="mt-6">
-        {tab === 'members' && <MembersTab />}
+        {tab === 'tree' && (
+          <AdminMonitoringTree
+            onOpenUser={(uid) => navigateHash(`admin/users/${encodeURIComponent(uid)}`)}
+            onOpenDomain={(uid, did) =>
+              navigateHash(`admin/users/${encodeURIComponent(uid)}/domains/${encodeURIComponent(did)}`)
+            }
+          />
+        )}
+        {tab === 'members' && (
+          <MembersTab onInspectUser={(uid) => navigateHash(`admin/users/${encodeURIComponent(uid)}`)} />
+        )}
         {tab === 'alerts' && <AlertsTab />}
         {tab === 'screenshot' && <ScreenshotConfigTab />}
         {tab === 'apivoid' && <ApiVoidConfigTab />}
@@ -53,15 +139,24 @@ export function AdminPage() {
   );
 }
 
-function MembersTab() {
+function MembersTab({ onInspectUser }: { onInspectUser: (userId: string) => void }) {
   const { timeZone, user } = useApp();
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [auditLogs, setAuditLogs] = useState<AdminAuditLog[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
+  const [sendingVerifyId, setSendingVerifyId] = useState<string | null>(null);
+  const [bulkSendingVerify, setBulkSendingVerify] = useState(false);
   const [deletingTarget, setDeletingTarget] = useState<Profile | null>(null);
   const [deletingBusy, setDeletingBusy] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [permissionTargets, setPermissionTargets] = useState<SelectableAdminUser[] | null>(null);
+  const [verifyFilter, setVerifyFilter] = useState<'all' | 'admins' | 'email_verified' | 'unverified' | 'paid_verified' | 'free_expired'>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sortMode, setSortMode] = useState<AdminUserSortMode>('paid_first');
+  const [pendingBulkAction, setPendingBulkAction] = useState<null | 'FREE' | 'PAID' | 'EXPIRED' | 'RESET_LIMIT'>(null);
+  const [bulkMutating, setBulkMutating] = useState(false);
   const [ack, setAck] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -86,10 +181,112 @@ function MembersTab() {
 
   const stats = useMemo(() => {
     const admins = profiles.filter((p) => p.role === 'admin').length;
-    const paid = profiles.filter((p) => p.membership_status === 'PAID').length;
+    const paid = profiles.filter((p) => isActivePaidProfile(p)).length;
+    const emailVerified = profiles.filter((p) => p.email_verified === true).length;
+    const unverified = profiles.length - emailVerified;
     const freeOrExpired = profiles.length - paid;
-    return { total: profiles.length, admins, paid, freeOrExpired };
+    return { total: profiles.length, admins, paid, emailVerified, unverified, freeOrExpired };
   }, [profiles]);
+
+  const filteredProfiles = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return sortAdminUsers(
+      profiles.filter((p) => {
+        if (verifyFilter === 'admins' && p.role !== 'admin') return false;
+        if (verifyFilter === 'email_verified' && p.email_verified !== true) return false;
+        if (verifyFilter === 'unverified' && p.email_verified === true) return false;
+        if (verifyFilter === 'paid_verified' && !isActivePaidProfile(p)) return false;
+        if (verifyFilter === 'free_expired' && isActivePaidProfile(p)) return false;
+        if (q) {
+          const hay = `${p.full_name ?? ''} ${p.email ?? ''} ${p.id}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      }),
+      sortMode,
+    );
+  }, [profiles, verifyFilter, searchQuery, sortMode]);
+
+  const allSelected =
+    filteredProfiles.length > 0 && filteredProfiles.every((p) => selectedIds.has(p.id));
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAll = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (filteredProfiles.length > 0 && filteredProfiles.every((p) => next.has(p.id))) {
+        filteredProfiles.forEach((p) => next.delete(p.id));
+      } else {
+        filteredProfiles.forEach((p) => next.add(p.id));
+      }
+      return next;
+    });
+  };
+
+  const executeBulkAction = async (action: 'FREE' | 'PAID' | 'EXPIRED' | 'RESET_LIMIT') => {
+    const targetIds = Array.from(selectedIds);
+    if (targetIds.length === 0) return;
+    setBulkMutating(true);
+    setError(null);
+    setAck(null);
+    try {
+      const paidUntilIso = (() => {
+        const d = new Date();
+        d.setFullYear(d.getFullYear() + 1);
+        return d.toISOString();
+      })();
+      const res = await bulkUpdateUserPermissions(
+        action === 'RESET_LIMIT'
+          ? {
+            userIds: targetIds,
+            setDomainLimit: true,
+            domainLimitOverride: null,
+          }
+          : action === 'PAID'
+            ? {
+              userIds: targetIds,
+              membership: 'PAID',
+              paidUntil: paidUntilIso,
+            }
+            : {
+              userIds: targetIds,
+              membership: action,
+              setDomainLimit: true,
+              domainLimitOverride: null,
+            },
+      );
+      const actionLabel =
+        action === 'RESET_LIMIT'
+          ? 'reset domain limit to tier default (5 Unverified/Expired · 10 Verified Free · 50 Paid)'
+          : action === 'PAID'
+            ? 'set to PAID (50 domains max)'
+            : `set to ${action} (domain limit reset to 5 unverified/expired · 10 verified free)`;
+      const msg = `${res.updated_count} user${res.updated_count === 1 ? '' : 's'} ${actionLabel}${res.skipped_count > 0 ? ` · ${res.skipped_count} skipped` : ''
+        }.`;
+      setAck(msg);
+      if (res.skipped.length > 0) {
+        setError(
+          `Skipped: ${res.skipped.map((s) => `${s.email ?? s.user_id.slice(0, 8)} (${s.reason})`).join('; ')}`,
+        );
+      }
+      setPendingBulkAction(null);
+      setSelectedIds(new Set());
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Bulk user update failed');
+      setPendingBulkAction(null);
+    } finally {
+      setBulkMutating(false);
+    }
+  };
 
   const changeMembership = async (p: Profile, status: MembershipStatus) => {
     setSavingId(p.id);
@@ -103,12 +300,50 @@ function MembersTab() {
         until = d.toISOString();
       }
       await setMembership(p.id, status, until);
-      setAck(`${p.email} membership updated to ${status}.`);
+      setAck(
+        status === 'FREE' || status === 'EXPIRED'
+          ? `${p.email} membership updated to ${status} (domain limit resets to ${status === 'EXPIRED' || !p.email_verified ? 5 : 10}).`
+          : `${p.email} membership updated to ${status} (up to 50 domains when verified).`,
+      );
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update membership');
     } finally {
       setSavingId(null);
+    }
+  };
+
+  const handleSendVerifyLinks = async (targets: Profile[], singleUserId?: string) => {
+    if (targets.length === 0) return;
+    if (singleUserId) setSendingVerifyId(singleUserId);
+    else setBulkSendingVerify(true);
+    setError(null);
+    setAck(null);
+    try {
+      const res = await adminSendVerificationLinks(
+        targets.map((t) => t.id),
+        { requireReverifyFree: true },
+      );
+      const parts: string[] = [];
+      if (res.sent_count > 0) parts.push(`${res.sent_count} verification link${res.sent_count === 1 ? '' : 's'} sent`);
+      if (res.skipped_count > 0) parts.push(`${res.skipped_count} skipped`);
+      if (res.failed_count > 0) {
+        const failedDetail = res.results
+          .filter((r) => r.status === 'failed')
+          .map((r) => `${r.email ?? r.user_id.slice(0, 8)}: ${r.message}`)
+          .join('; ');
+        parts.push(`${res.failed_count} failed`);
+        setError(`Verification dispatch issues: ${failedDetail}`);
+      }
+      if (parts.length > 0) {
+        setAck(parts.join(' · ') + '. Free members are also prompted to verify on next login.');
+      }
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to send verification link(s)');
+    } finally {
+      if (singleUserId) setSendingVerifyId(null);
+      else setBulkSendingVerify(false);
     }
   };
 
@@ -138,12 +373,49 @@ function MembersTab() {
 
   return (
     <div className="space-y-6">
-      {/* Admin Membership Statistics */}
+      {/* Clickable Admin Membership Filter Cards */}
       <div className="grid gap-3 sm:grid-cols-4">
-        <AdminStatCard label="Total Members" value={stats.total} icon={<Users className="h-4 w-4 text-primary-400" />} />
-        <AdminStatCard label="Active Admins" value={stats.admins} icon={<ShieldCheck className="h-4 w-4 text-primary-400" />} />
-        <AdminStatCard label="Paid Members" value={stats.paid} icon={<Crown className="h-4 w-4 text-accent-500" />} />
-        <AdminStatCard label="Free / Expired" value={stats.freeOrExpired} icon={<UserCheck className="h-4 w-4 text-slate-400" />} />
+        <AdminStatCard
+          label="Total Members"
+          value={stats.total}
+          icon={<Users className="h-4 w-4 text-primary-400" />}
+          active={verifyFilter === 'all'}
+          tone="primary"
+          onClick={() => { setVerifyFilter('all'); setPendingBulkAction(null); }}
+        />
+        <AdminStatCard
+          label="Active Admins"
+          value={stats.admins}
+          icon={<ShieldCheck className="h-4 w-4 text-primary-400" />}
+          active={verifyFilter === 'admins'}
+          tone="primary"
+          onClick={() => {
+            setVerifyFilter((prev) => (prev === 'admins' ? 'all' : 'admins'));
+            setPendingBulkAction(null);
+          }}
+        />
+        <AdminStatCard
+          label="Paid Members"
+          value={stats.paid}
+          icon={<Crown className="h-4 w-4 text-accent-500" />}
+          active={verifyFilter === 'paid_verified'}
+          tone="accent"
+          onClick={() => {
+            setVerifyFilter((prev) => (prev === 'paid_verified' ? 'all' : 'paid_verified'));
+            setPendingBulkAction(null);
+          }}
+        />
+        <AdminStatCard
+          label="Free / Expired"
+          value={stats.freeOrExpired}
+          icon={<UserCheck className="h-4 w-4 text-slate-400" />}
+          active={verifyFilter === 'free_expired'}
+          tone="warning"
+          onClick={() => {
+            setVerifyFilter((prev) => (prev === 'free_expired' ? 'all' : 'free_expired'));
+            setPendingBulkAction(null);
+          }}
+        />
       </div>
 
       {error && (
@@ -157,30 +429,242 @@ function MembersTab() {
         </div>
       )}
 
+      {/* Verified Users Filter & Search Bar */}
+      <div className="flex flex-col gap-3 rounded-xl border dark:border-slate-800 dark:bg-slate-900/50 border-slate-200 bg-white px-4 py-3 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter users by verification status">
+          {(
+            [
+              { id: 'all', label: `All (${stats.total})` },
+              { id: 'admins', label: `Admins (${stats.admins})` },
+              { id: 'email_verified', label: `Email Verified (${stats.emailVerified})` },
+              { id: 'unverified', label: `Needs Verification (${stats.unverified})` },
+              { id: 'paid_verified', label: `Paid Verified (${stats.paid})` },
+              { id: 'free_expired', label: `Free / Expired (${stats.freeOrExpired})` },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => {
+                setVerifyFilter(opt.id);
+                setPendingBulkAction(null);
+              }}
+              aria-pressed={verifyFilter === opt.id}
+              className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${verifyFilter === opt.id
+                ? opt.id === 'email_verified' || opt.id === 'paid_verified'
+                  ? 'border-accent-500/40 bg-accent-500/15 text-accent-700 dark:text-accent-300'
+                  : opt.id === 'unverified'
+                    ? 'border-warning-500/40 bg-warning-500/15 text-warning-700 dark:text-warning-300'
+                    : 'border-primary-500/40 bg-primary-500/15 text-primary-700 dark:text-primary-300'
+                : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-slate-700/80 dark:bg-slate-800/60 dark:text-slate-300 dark:hover:bg-slate-800'
+                }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+          <select
+            aria-label="Sort members"
+            value={sortMode}
+            onChange={(e) => setSortMode(e.target.value as AdminUserSortMode)}
+            className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 outline-none focus:border-primary-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+          >
+            <option value="paid_first">Sort: Paid First</option>
+            <option value="admin_first">Sort: Admins First</option>
+            <option value="permission_desc">Sort: Permissions / Limit</option>
+            <option value="created_desc">Sort: Created (Newest)</option>
+            <option value="verified_desc">Sort: Verified (Newest)</option>
+          </select>
+          <div className="relative flex-1 lg:w-60">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search name, email, or ID..."
+            aria-label="Search members"
+            className="w-full rounded-lg border border-slate-300 bg-slate-50 py-1.5 pl-8 pr-3 text-xs text-slate-900 placeholder-slate-400 outline-none focus:border-primary-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:placeholder-slate-500"
+          />
+          </div>
+        </div>
+      </div>
+
+      {/* Multi-select Bulk Operations Bar */}
+      <div className="space-y-2 rounded-xl border dark:border-slate-800 dark:bg-slate-900/60 border-slate-200 bg-white px-4 py-2.5 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2 font-semibold dark:text-slate-200 text-slate-700">
+            <span>{selectedIds.size} user{selectedIds.size === 1 ? '' : 's'} selected</span>
+            <span className="font-normal text-slate-400 dark:text-slate-500">
+              · showing {filteredProfiles.length} of {profiles.length}
+            </span>
+            {selectedIds.size > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedIds(new Set());
+                  setPendingBulkAction(null);
+                }}
+                className="text-primary-600 hover:underline dark:text-primary-400"
+              >
+                Clear selection
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              disabled={selectedIds.size === 0 || bulkMutating}
+              onClick={() => setPendingBulkAction('FREE')}
+              className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            >
+              Set FREE
+            </button>
+            <button
+              type="button"
+              disabled={selectedIds.size === 0 || bulkMutating}
+              onClick={() => setPendingBulkAction('PAID')}
+              className="rounded-lg border border-gold-500/40 bg-gold-500/10 px-2.5 py-1.5 text-xs font-semibold text-gold-800 transition-colors hover:bg-gold-500/20 disabled:cursor-not-allowed disabled:opacity-45 dark:text-gold-300"
+            >
+              Set PAID
+            </button>
+            <button
+              type="button"
+              disabled={selectedIds.size === 0 || bulkMutating}
+              onClick={() => setPendingBulkAction('EXPIRED')}
+              className="rounded-lg border border-error-500/35 bg-error-500/10 px-2.5 py-1.5 text-xs font-semibold text-error-600 transition-colors hover:bg-error-500/20 disabled:cursor-not-allowed disabled:opacity-45 dark:text-error-400"
+            >
+              Set EXPIRED
+            </button>
+            <button
+              type="button"
+              disabled={selectedIds.size === 0 || bulkMutating}
+              onClick={() => setPendingBulkAction('RESET_LIMIT')}
+              title="Reset custom domain limit override back to tier default (5 Unverified/Expired · 10 Verified Free · 50 Active Paid)"
+              className="inline-flex items-center gap-1 rounded-lg border border-warning-500/35 bg-warning-500/10 px-2.5 py-1.5 text-xs font-semibold text-warning-800 transition-colors hover:bg-warning-500/20 disabled:cursor-not-allowed disabled:opacity-45 dark:text-warning-300"
+            >
+              <RotateCcw className="h-3 w-3" />
+              Reset Limit (5/10)
+            </button>
+            <button
+              type="button"
+              disabled={selectedIds.size === 0 || bulkSendingVerify || bulkMutating}
+              onClick={() => {
+                const targets = profiles.filter((p) => selectedIds.has(p.id));
+                if (targets.length > 0) void handleSendVerifyLinks(targets);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-accent-500/35 bg-accent-500/10 px-3 py-1.5 text-xs font-semibold text-accent-700 transition-colors hover:bg-accent-500/20 disabled:cursor-not-allowed disabled:opacity-45 dark:text-accent-300"
+            >
+              {bulkSendingVerify ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+              Send Verify Link{selectedIds.size > 0 ? ` (${selectedIds.size})` : ''}
+            </button>
+            <button
+              type="button"
+              disabled={selectedIds.size === 0 || bulkMutating}
+              onClick={() => {
+                const targets = profiles.filter((p) => selectedIds.has(p.id));
+                if (targets.length > 0) setPermissionTargets(targets);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-primary-600 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-primary-700 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              Grant / Manage Permissions{selectedIds.size > 0 ? ` (${selectedIds.size})` : ''}
+            </button>
+          </div>
+        </div>
+
+        {pendingBulkAction && selectedIds.size > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning-500/30 bg-warning-500/10 px-3 py-2 text-xs text-warning-900 dark:text-warning-200">
+            <span>
+              Confirm bulk action:{' '}
+              <strong>
+                {pendingBulkAction === 'RESET_LIMIT'
+                  ? 'Reset domain limit override to tier default (5 Unverified/Expired · 10 Verified Free · 50 Active Paid)'
+                  : pendingBulkAction === 'PAID'
+                  ? 'Set membership to PAID (up to 50 domains; unverified accounts skipped)'
+                  : `Set membership to ${pendingBulkAction} and reset domain limit to ${pendingBulkAction === 'EXPIRED' ? '5' : '5 unverified / 10 verified'}`}
+              </strong>{' '}
+              for <strong>{selectedIds.size}</strong> selected user{selectedIds.size === 1 ? '' : 's'}?
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={bulkMutating}
+                onClick={() => setPendingBulkAction(null)}
+                className="rounded-md border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={bulkMutating}
+                onClick={() => void executeBulkAction(pendingBulkAction)}
+                className="inline-flex items-center gap-1 rounded-md bg-primary-600 px-3 py-1 font-semibold text-white hover:bg-primary-700 disabled:opacity-50"
+              >
+                {bulkMutating && <Loader2 className="h-3 w-3 animate-spin" />}
+                Apply to {selectedIds.size}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
       <div className="overflow-x-auto rounded-2xl border dark:border-slate-800 border-slate-200">
         <table className="w-full text-sm">
           <thead className="dark:bg-slate-900 bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide dark:text-slate-500 text-slate-400">
             <tr>
+              <th className="w-10 px-4 py-3">
+                <input
+                  type="checkbox"
+                  checked={allSelected}
+                  onChange={toggleSelectAll}
+                  aria-label="Select all members"
+                  className="h-4 w-4 cursor-pointer rounded border-slate-500 accent-primary-600"
+                />
+              </th>
               <th className="px-4 py-3">Member</th>
               <th className="px-4 py-3">Role</th>
               <th className="px-4 py-3">Membership</th>
+              <th className="px-4 py-3">Limit &amp; Perms</th>
               <th className="px-4 py-3">Verified</th>
               <th className="px-4 py-3">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y dark:divide-slate-800 divide-slate-200">
-            {profiles.map((p) => {
+            {filteredProfiles.length === 0 && (
+              <tr>
+                <td colSpan={7} className="px-4 py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                  No members match the selected filter or search query.
+                </td>
+              </tr>
+            )}
+            {filteredProfiles.map((p) => {
               const isSelf = p.id === user?.id;
               const isLastAdmin = p.role === 'admin' && stats.admins <= 1;
               const deleteDisabled = isSelf || isLastAdmin || savingId === p.id;
               const deleteReason = isSelf
                 ? 'Cannot delete your own active admin account'
                 : isLastAdmin
-                ? 'Cannot delete the last active administrator'
-                : `Delete user ${p.email}`;
+                  ? 'Cannot delete the last active administrator'
+                  : `Delete user ${p.email}`;
+              const isChecked = selectedIds.has(p.id);
+              const effLimit = getEffectiveDomainLimit(p);
 
               return (
-                <tr key={p.id} className="dark:bg-slate-900/50 bg-white">
+                <tr
+                  key={p.id}
+                  className={isChecked ? 'bg-primary-500/5' : 'dark:bg-slate-900/50 bg-white'}
+                >
+                  <td className="px-4 py-3">
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      onChange={() => toggleSelect(p.id)}
+                      aria-label={`Select member ${p.email}`}
+                      className="h-4 w-4 cursor-pointer rounded border-slate-500 accent-primary-600"
+                    />
+                  </td>
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-2">
                       <Users className="h-4 w-4 text-slate-500 shrink-0" />
@@ -194,6 +678,7 @@ function MembersTab() {
                           )}
                         </p>
                         <p className="flex items-center gap-1 text-xs dark:text-slate-500 text-slate-400"><Mail className="h-3 w-3" />{p.email}</p>
+                        <p className="mt-0.5 text-[10px] dark:text-slate-500 text-slate-400">Created: {formatTimestampShort(p.created_at, timeZone)}</p>
                       </div>
                     </div>
                   </td>
@@ -203,16 +688,83 @@ function MembersTab() {
                     </span>
                   </td>
                   <td className="px-4 py-3">
-                    <span className={`rounded px-1.5 py-0.5 text-xs font-semibold ${
-                      p.membership_status === 'PAID' ? 'bg-accent-500/15 text-accent-500'
-                      : p.membership_status === 'EXPIRED' ? 'bg-error-500/15 text-error-400'
-                      : 'dark:bg-slate-800 text-slate-400 bg-slate-100 text-slate-600'}`}>
-                      {p.membership_status}
-                    </span>
+                    {(() => {
+                      const activePaid = isActivePaidProfile(p);
+                      const label = getMembershipBadgeLabel(p);
+                      return (
+                        <span
+                          className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-semibold ${activePaid
+                            ? 'border border-gold-500/45 bg-gold-100 text-gold-800 dark:bg-gold-900/50 dark:text-gold-200'
+                            : label === 'EXPIRED'
+                              ? 'bg-error-500/15 text-error-600 dark:text-error-400'
+                              : 'dark:bg-slate-800 text-slate-400 bg-slate-100 text-slate-600'
+                            }`}
+                        >
+                          {activePaid && <Crown className="h-3 w-3" />}
+                          {label}
+                        </span>
+                      );
+                    })()}
                     {p.paid_until && <p className="mt-0.5 text-xs dark:text-slate-500 text-slate-400">until {formatTimestamp(p.paid_until, timeZone)}</p>}
                   </td>
-                  <td className="px-4 py-3 text-xs dark:text-slate-400 text-slate-500">
-                    {p.verified_by_admin ? <ShieldCheck className="inline h-4 w-4 text-accent-500" /> : <ShieldX className="inline h-4 w-4 text-slate-500" />}
+                  <td className="px-4 py-3 text-xs">
+                    <div className="flex flex-wrap gap-1">
+                      <span
+                        className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${effLimit >= 50
+                          ? 'bg-gold-500/15 text-gold-700 dark:text-gold-300'
+                          : effLimit > 5
+                            ? 'bg-accent-500/15 text-accent-700 dark:text-accent-400'
+                            : 'bg-slate-500/15 text-slate-600 dark:text-slate-300'
+                          }`}
+                      >
+                        Limit: {effLimit}
+                      </span>
+                      {p.can_bulk_import === false && (
+                        <span className="rounded bg-error-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-error-600 dark:text-error-400">No Bulk</span>
+                      )}
+                      {p.can_cve_scan === false && (
+                        <span className="rounded bg-error-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-error-600 dark:text-error-400">No CVE</span>
+                      )}
+                      {p.can_export_reports === false && (
+                        <span className="rounded bg-error-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-error-600 dark:text-error-400">No Export</span>
+                      )}
+                      {p.can_brand_watch === false && (
+                        <span className="rounded bg-error-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-error-600 dark:text-error-400">No Watch</span>
+                      )}
+                    </div>
+                  </td>
+                  <td className="px-4 py-3 text-xs">
+                    <div className="flex flex-col gap-1">
+                      <span
+                        className={`inline-flex w-fit items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${p.email_verified
+                          ? 'bg-accent-500/15 text-accent-700 dark:text-accent-400'
+                          : 'bg-warning-500/15 text-warning-700 dark:text-warning-300'
+                          }`}
+                      >
+                        {p.email_verified ? (
+                          <CheckCircle2 className="h-3 w-3" />
+                        ) : (
+                          <AlertCircle className="h-3 w-3" />
+                        )}
+                        {p.email_verified ? 'Email Verified' : 'Needs Verify'}
+                      </span>
+                      {p.email_verified && p.email_verified_at && (
+                        <span className="text-[10px] text-accent-600 dark:text-accent-400">
+                          Verified: {formatTimestampShort(p.email_verified_at, timeZone)}
+                        </span>
+                      )}
+                      <span className="inline-flex items-center gap-1 text-[10px] text-slate-500 dark:text-slate-400">
+                        {p.verified_by_admin ? (
+                          <>
+                            <ShieldCheck className="h-3 w-3 text-accent-500" /> Admin Verified
+                          </>
+                        ) : (
+                          <>
+                            <ShieldX className="h-3 w-3 text-slate-400" /> No Paid Approval
+                          </>
+                        )}
+                      </span>
+                    </div>
                   </td>
                   <td className="px-4 py-3">
                     {savingId === p.id ? (
@@ -224,15 +776,51 @@ function MembersTab() {
                             key={s}
                             onClick={() => changeMembership(p, s)}
                             disabled={p.membership_status === s}
-                            className={`rounded px-2 py-1 text-xs font-semibold transition-colors ${
-                              p.membership_status === s
-                                ? 'cursor-default bg-slate-800 text-slate-400'
-                                : 'dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 bg-slate-100 text-slate-600 hover:bg-slate-200'
-                            }`}
+                            className={`rounded px-2 py-1 text-xs font-semibold transition-colors ${p.membership_status === s
+                              ? 'cursor-default bg-slate-800 text-slate-400'
+                              : 'dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 bg-slate-100 text-slate-600 hover:bg-slate-200'
+                              }`}
                           >
                             {s}
                           </button>
                         ))}
+                        <button
+                          type="button"
+                          onClick={() => void handleSendVerifyLinks([p], p.id)}
+                          disabled={sendingVerifyId === p.id || (p.role === 'admin' && p.email_verified === true)}
+                          title={
+                            p.role === 'admin' && p.email_verified
+                              ? 'Admin account is already verified'
+                              : p.membership_status === 'FREE' && p.email_verified
+                                ? 'Send verification link and ask this FREE member to re-verify on next login'
+                                : `Send email verification link to ${p.email}`
+                          }
+                          aria-label={`Send Verify Link to ${p.email}`}
+                          className="ml-1 inline-flex items-center gap-1 rounded border border-accent-500/35 bg-accent-500/10 px-2.5 py-1 text-xs font-semibold text-accent-700 transition-colors hover:bg-accent-500/20 disabled:cursor-not-allowed disabled:opacity-40 dark:text-accent-300"
+                        >
+                          {sendingVerifyId === p.id ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Send className="h-3.5 w-3.5" />
+                          )}
+                          Send Verify
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPermissionTargets([p])}
+                          className="ml-1 inline-flex items-center gap-1 rounded border border-gold-500/35 bg-gold-500/10 px-2.5 py-1 text-xs font-semibold text-gold-800 transition-colors hover:bg-gold-500/20 dark:text-gold-300"
+                        >
+                          <ShieldCheck className="h-3.5 w-3.5" />
+                          Permissions
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onInspectUser(p.id)}
+                          className="ml-1 inline-flex items-center gap-1 rounded border border-primary-500/30 bg-primary-500/10 px-2.5 py-1 text-xs font-semibold text-primary-600 transition-colors hover:bg-primary-500/20 dark:text-primary-400"
+                        >
+                          Inspect
+                          <ArrowUpRight className="h-3.5 w-3.5" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => setDeletingTarget(p)}
@@ -263,17 +851,28 @@ function MembersTab() {
           </h2>
         </div>
         {auditLogs.length === 0 ? (
-          <p className="text-xs dark:text-slate-500 text-slate-400">No administrative deletion events recorded yet.</p>
+          <p className="text-xs dark:text-slate-500 text-slate-400">No administrative actions recorded yet.</p>
         ) : (
           <div className="divide-y dark:divide-slate-800 divide-slate-200">
             {auditLogs.map((log) => (
               <div key={log.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
                 <div className="space-y-0.5">
                   <div className="flex items-center gap-2">
-                    <span className="rounded bg-error-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-error-400">
+                    <span
+                      className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${log.action === 'user_deleted' || log.action === 'expired_account_auto_deleted'
+                        ? 'bg-error-500/15 text-error-600 dark:text-error-400'
+                        : log.action === 'admin_permissions_updated'
+                          ? 'bg-gold-500/15 text-gold-800 dark:text-gold-300'
+                          : log.action === 'verification_link_sent'
+                            ? 'bg-accent-500/15 text-accent-700 dark:text-accent-300'
+                            : log.action.startsWith('admin_viewed_')
+                              ? 'bg-primary-500/15 text-primary-600 dark:text-primary-400'
+                              : 'bg-accent-500/15 text-accent-700 dark:text-accent-400'
+                        }`}
+                    >
                       {log.action}
                     </span>
-                    <span className="font-medium dark:text-white text-slate-900">{log.target_email ?? log.target_user_id}</span>
+                    <span className="font-medium dark:text-white text-slate-900">{log.target_email ?? log.target_user_id ?? 'All users'}</span>
                     {log.target_user_id && (
                       <span className="font-mono text-[11px] dark:text-slate-500 text-slate-400">ID: {log.target_user_id.slice(0, 8)}…</span>
                     )}
@@ -292,6 +891,19 @@ function MembersTab() {
       </div>
 
       {/* Explicit Delete User Confirmation Modal */}
+      {permissionTargets && (
+        <AdminPermissionsModal
+          users={permissionTargets}
+          onClose={() => setPermissionTargets(null)}
+          onApplied={async (res) => {
+            setAck(
+              `Permissions updated for ${res.updated_count} user${res.updated_count === 1 ? '' : 's'}${res.skipped_count > 0 ? ` (${res.skipped_count} skipped)` : ''}.`,
+            );
+            await load();
+          }}
+        />
+      )}
+
       {deletingTarget && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm animate-fade-in"
@@ -363,9 +975,66 @@ function MembersTab() {
   );
 }
 
-function AdminStatCard({ label, value, icon }: { label: string; value: number; icon: React.ReactNode }) {
+function AdminStatCard({
+  label,
+  value,
+  icon,
+  active = false,
+  tone = 'primary',
+  onClick,
+}: {
+  label: string;
+  value: number;
+  icon: React.ReactNode;
+  active?: boolean;
+  tone?: 'primary' | 'accent' | 'warning';
+  onClick?: () => void;
+}) {
+  const activeStyle =
+    tone === 'accent'
+      ? 'border-accent-500/60 bg-accent-500/10 ring-2 ring-accent-500/20 dark:border-accent-400/60 dark:bg-accent-500/10'
+      : tone === 'warning'
+        ? 'border-warning-500/60 bg-warning-500/10 ring-2 ring-warning-500/20 dark:border-warning-400/60 dark:bg-warning-500/10'
+        : 'border-primary-500/60 bg-primary-500/10 ring-2 ring-primary-500/20 dark:border-primary-400/60 dark:bg-primary-500/10';
+
+  const baseClass = `w-full rounded-2xl border p-4 text-left transition-all ${active
+    ? activeStyle
+    : 'dark:border-slate-800 dark:bg-slate-900/60 border-slate-200 bg-white hover:border-slate-300 dark:hover:border-slate-700'
+    }`;
+
+  if (onClick) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        aria-pressed={active}
+        className={`${baseClass} cursor-pointer hover:-translate-y-0.5`}
+      >
+        <div className="flex items-center justify-between text-xs font-semibold dark:text-slate-400 text-slate-500">
+          <span>{label}</span>
+          {icon}
+        </div>
+        <div className="mt-1.5 flex items-baseline justify-between gap-2">
+          <span className="text-2xl font-bold dark:text-white text-slate-900">{value}</span>
+          {active && (
+            <span
+              className={`text-[10px] font-semibold uppercase tracking-wide ${tone === 'accent'
+                ? 'text-accent-600 dark:text-accent-400'
+                : tone === 'warning'
+                  ? 'text-warning-700 dark:text-warning-400'
+                  : 'text-primary-600 dark:text-primary-400'
+                }`}
+            >
+              Filtering
+            </span>
+          )}
+        </div>
+      </button>
+    );
+  }
+
   return (
-    <div className="rounded-2xl border dark:border-slate-800 dark:bg-slate-900/60 border-slate-200 bg-white p-4">
+    <div className={baseClass}>
       <div className="flex items-center justify-between text-xs font-semibold dark:text-slate-400 text-slate-500">
         <span>{label}</span>
         {icon}
@@ -379,11 +1048,23 @@ function AlertsTab() {
   return <EmailAlertsDashboard adminMode={true} />;
 }
 
+function formatBytes(bytes: number | null | undefined): string {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return '—';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 function ScreenshotConfigTab() {
   const { timeZone } = useApp();
   const [status, setStatus] = useState<ScreenshotConfigStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [testing, setTesting] = useState(false);
+  const [capturing, setCapturing] = useState(false);
+  const [togglingFallback, setTogglingFallback] = useState(false);
+  const [testUrl, setTestUrl] = useState('https://example.com');
+  const [testFormat, setTestFormat] = useState<'png' | 'jpeg'>('png');
+  const [testFullPage, setTestFullPage] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [testFeedback, setTestFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -393,7 +1074,7 @@ function ScreenshotConfigTab() {
     try {
       setStatus(await fetchScreenshotConfigStatus());
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load Screenshot API configuration');
+      setError(err instanceof Error ? err.message : 'Failed to load screenshot service status');
     } finally {
       setLoading(false);
     }
@@ -413,18 +1094,83 @@ function ScreenshotConfigTab() {
       if (res.ok) {
         setTestFeedback({
           ok: true,
-          text: `${res.provider} API connection succeeded — authenticated screenshot returned cleanly.`,
+          text: `${res.provider} /health check succeeded — Chromium is available and ready.`,
         });
       } else {
         setTestFeedback({
           ok: false,
-          text: res.test_error ?? 'Screenshot API test did not succeed.',
+          text: res.test_error ?? 'Primary Playwright connection check did not succeed.',
         });
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to test Screenshot API connection');
+      setError(err instanceof Error ? err.message : 'Failed to test screenshot service connection');
     } finally {
       setTesting(false);
+    }
+  };
+
+  const runCaptureTest = async () => {
+    setCapturing(true);
+    setTestFeedback(null);
+    setError(null);
+    try {
+      const rawInput = testUrl.trim() || 'https://example.com';
+      const normalizedUrl = /^https?:\/\//i.test(rawInput) ? rawInput : `https://${rawInput}`;
+      const res = await captureTestScreenshot({
+        url: normalizedUrl,
+        format: testFormat,
+        fullPage: testFullPage,
+      });
+      setStatus(res);
+      const cap = res.test_capture;
+      if (!cap) {
+        setTestFeedback({
+          ok: false,
+          text: 'The deployed admin-screenshot-config Edge Function does not support capture_test yet. Redeploy admin-screenshot-config and apply migration 20261219190000_playwright_primary_screenshot_provider.sql in Supabase.',
+        });
+        return;
+      }
+      if (res.ok && cap.captured) {
+        setTestFeedback({
+          ok: true,
+          text: `Captured test screenshot via ${cap.provider} (${cap.format.toUpperCase()}${cap.full_page ? ', full page' : ''}, ${cap.duration_ms} ms, ${formatBytes(cap.size_bytes)}).`,
+        });
+      } else {
+        setTestFeedback({
+          ok: false,
+          text: cap.error ?? res.test_error ?? 'Test screenshot capture failed.',
+        });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to capture test screenshot');
+    } finally {
+      setCapturing(false);
+    }
+  };
+
+  const toggleFallback = async () => {
+    const currentEnabled = status?.fallback_enabled ?? status?.config?.fallback_enabled ?? true;
+    setTogglingFallback(true);
+    setError(null);
+    setTestFeedback(null);
+    try {
+      const res = await setScreenshotFallbackEnabled(!currentEnabled);
+      setStatus(res);
+      if (typeof res.fallback_enabled !== 'boolean') {
+        setTestFeedback({
+          ok: false,
+          text: 'The deployed admin-screenshot-config Edge Function does not support set_fallback_enabled yet. Redeploy admin-screenshot-config in Supabase.',
+        });
+        return;
+      }
+      setTestFeedback({
+        ok: true,
+        text: `Optional ScreenshotOne fallback ${res.fallback_enabled ? 'enabled' : 'disabled'}.`,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update fallback setting');
+    } finally {
+      setTogglingFallback(false);
     }
   };
 
@@ -433,9 +1179,35 @@ function ScreenshotConfigTab() {
   }
 
   const cfg = status?.config ?? null;
-  const stats = status?.capture_stats ?? { total_incidents: 0, captured_count: 0, failed_count: 0, last_30d_captured: 0 };
+  const stats = status?.capture_stats ?? {
+    total_incidents: 0,
+    captured_count: 0,
+    failed_count: 0,
+    last_30d_captured: 0,
+    playwright_captured_count: 0,
+    screenshotone_captured_count: 0,
+    avg_capture_duration_ms: null,
+    storage_bytes_used: null,
+  };
+  const fallbackEnabled = status?.fallback_enabled ?? cfg?.fallback_enabled ?? true;
   const lastTestState = status?.test_status ?? cfg?.last_test_status ?? (status?.is_configured ? null : 'missing');
-  const isHealthy = status?.is_configured && lastTestState === 'valid';
+  const isConnected = Boolean(status?.is_configured && lastTestState === 'valid');
+  const browserAvailable =
+    typeof status?.browser_available === 'boolean'
+      ? status.browser_available
+      : typeof cfg?.browser_available === 'boolean'
+      ? cfg.browser_available
+      : null;
+  const fallbackHealthy =
+    typeof status?.fallback_healthy === 'boolean'
+      ? status.fallback_healthy
+      : typeof cfg?.usage_summary?.fallback_healthy === 'boolean'
+      ? cfg.usage_summary.fallback_healthy
+      : null;
+  const fallbackError = status?.fallback_error ?? cfg?.usage_summary?.fallback_error ?? null;
+  const avgDurationMs = stats.avg_capture_duration_ms ?? cfg?.avg_capture_duration_ms ?? cfg?.usage_summary?.avg_capture_duration_ms ?? null;
+  const storageBytes = stats.storage_bytes_used ?? cfg?.storage_bytes_used ?? cfg?.usage_summary?.storage_bytes_used ?? null;
+  const busy = loading || testing || capturing || togglingFallback;
 
   return (
     <div className="space-y-6">
@@ -443,30 +1215,43 @@ function ScreenshotConfigTab() {
         <div>
           <h2 className="flex items-center gap-2 text-lg font-bold dark:text-white text-slate-900">
             <Camera className="h-5 w-5 text-primary-500" />
-            Screenshot API Configuration
+            Screenshot Capture Configuration (DP-025)
           </h2>
           <p className="mt-1 text-xs dark:text-slate-400 text-slate-500">
-            Server-side automated screenshot capture configuration for confirmed UP (HTTP 200) → DOWN transitions. Secrets remain strictly server-side.
+            Primary engine: <strong>Self-Hosted Playwright</strong> (Chromium, SSRF-guarded). Optional fallback: <strong>ScreenshotOne</strong>. All keys remain strictly server-side.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => void load()}
-            disabled={loading || testing}
-            className="inline-flex items-center gap-1.5 rounded-lg border dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            disabled={busy}
+            className="inline-flex items-center gap-1.5 rounded-lg border dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
+            Refresh Status
+          </button>
+          <button
+            type="button"
+            onClick={() => void toggleFallback()}
+            disabled={busy}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors disabled:opacity-50 ${
+              fallbackEnabled
+                ? 'border-warning-500/40 bg-warning-500/10 text-warning-800 hover:bg-warning-500/20 dark:text-warning-300'
+                : 'border-accent-500/40 bg-accent-500/10 text-accent-700 hover:bg-accent-500/20 dark:text-accent-300'
+            }`}
+          >
+            {togglingFallback && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            {fallbackEnabled ? 'Disable Fallback' : 'Enable Fallback'}
           </button>
           <button
             type="button"
             onClick={() => void runTest()}
-            disabled={testing}
+            disabled={busy}
             className="inline-flex items-center gap-1.5 rounded-lg bg-primary-600 px-4 py-2 text-xs font-semibold text-white hover:bg-primary-700 disabled:opacity-50"
           >
             {testing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <KeyRound className="h-3.5 w-3.5" />}
-            {testing ? 'Testing Connection...' : 'Test Connection'}
+            {testing ? 'Testing...' : 'Test Connection'}
           </button>
         </div>
       </div>
@@ -491,87 +1276,109 @@ function ScreenshotConfigTab() {
         </div>
       )}
 
-      {(!status?.is_configured || lastTestState === 'invalid' || lastTestState === 'missing') && (
+      {!isConnected && (
         <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-5 text-xs space-y-2.5">
-          <div className="flex items-center gap-2 font-semibold text-amber-400">
+          <div className="flex items-center gap-2 font-semibold text-amber-600 dark:text-amber-400">
             <AlertCircle className="h-4 w-4 shrink-0" />
             {status?.is_configured
-              ? 'Screenshot API key verification failed'
-              : 'Screenshot API key is not configured'}
+              ? 'Self-hosted Playwright service has not passed a live connection test yet'
+              : 'Self-hosted Playwright service is not configured in Supabase Secrets'}
           </div>
           <p className="dark:text-slate-300 text-slate-700">
-            Downtime monitoring continues normally, and incidents without an active screenshot provider or Playwright fallback record an honest <strong>Capture Failed</strong> status rather than a fake screenshot.
+            Deploy <code className="font-mono">services/screenshot-service</code> (Docker + non-root Chromium), then set{' '}
+            <code className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-amber-300">SCREENSHOT_SERVICE_URL</code> and{' '}
+            <code className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-amber-300">SCREENSHOT_API_KEY</code> in{' '}
+            <strong>Supabase Edge Function Secrets</strong>. Never place provider keys in frontend <code className="font-mono">.env</code> files.
+            ScreenshotOne quota errors never disable Playwright.
           </p>
-          <div className="rounded-xl border dark:border-slate-800 dark:bg-slate-950/70 border-amber-500/20 bg-white/80 p-3.5 space-y-1.5 dark:text-slate-300 text-slate-700">
-            <div>
-              <strong>1. Provider Website:</strong>{' '}
-              <a href={status?.provider_website ?? 'https://screenshotone.com/'} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-primary-400 hover:underline">
-                {status?.provider_website ?? 'https://screenshotone.com/'} <ExternalLink className="h-3 w-3" />
-              </a>{' '}
-              (Free tier: 100 captures/month)
-            </div>
-            <div>
-              <strong>2. Exact Environment Variable Names:</strong>{' '}
-              <code className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-amber-300">
-                {status?.env_var_name ?? 'SCREENSHOTONE_ACCESS_KEY'}
-              </code>{' '}
-              (or <code className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-slate-200">SCREENSHOT_SERVICE_URL</code> + <code className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-slate-200">SCREENSHOT_API_KEY</code>)
-            </div>
-            <div>
-              <strong>3. Where to Add Secrets:</strong> Supabase Project Dashboard → <em>Edge Functions → Secrets</em> (for background monitor checks), or set <code className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-slate-200">SCREENSHOTONE_ACCESS_KEY</code> &amp; <code className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-slate-200">SCREENSHOT_API_KEY</code> in Netlify Env Vars with <code className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-slate-200">SCREENSHOT_SERVICE_URL=https://domainpulses.netlify.app/.netlify/functions/screenshot</code> in Supabase Secrets.
-            </div>
-          </div>
         </div>
       )}
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      {/* Telemetry Cards */}
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-2xl border dark:border-slate-800 dark:bg-slate-900/60 border-slate-200 bg-white p-4">
           <div className="text-[11px] font-semibold uppercase tracking-wide dark:text-slate-400 text-slate-500">Primary Provider</div>
-          <div className="mt-1.5 text-base font-bold dark:text-white text-slate-900">{status?.provider ?? 'ScreenshotOne'}</div>
-          <div className="mt-1 text-xs dark:text-slate-400 text-slate-500">
-            Env var: <code className="font-mono text-primary-400">{status?.env_var_name ?? 'SCREENSHOTONE_ACCESS_KEY'}</code>
+          <div className="mt-1.5 text-base font-bold dark:text-white text-slate-900">Self-Hosted Playwright</div>
+          <div className="mt-1 text-[11px] dark:text-slate-400 text-slate-500">
+            Env: <code className="font-mono text-primary-500">SCREENSHOT_SERVICE_URL</code>
           </div>
         </div>
 
         <div className="rounded-2xl border dark:border-slate-800 dark:bg-slate-900/60 border-slate-200 bg-white p-4">
-          <div className="text-[11px] font-semibold uppercase tracking-wide dark:text-slate-400 text-slate-500">Configuration Status</div>
-          <div className="mt-1.5 flex items-center gap-2">
-            {isHealthy ? (
-              <span className="inline-flex items-center gap-1 rounded-md bg-accent-500/15 px-2.5 py-1 text-xs font-semibold text-accent-500">
-                <CheckCircle2 className="h-3.5 w-3.5" /> Configured &amp; Verified
+          <div className="text-[11px] font-semibold uppercase tracking-wide dark:text-slate-400 text-slate-500">Service Connection</div>
+          <div className="mt-1.5">
+            {isConnected ? (
+              <span className="inline-flex items-center gap-1 rounded-md bg-accent-500/15 px-2.5 py-1 text-xs font-semibold text-accent-600 dark:text-accent-400">
+                <CheckCircle2 className="h-3.5 w-3.5" /> Connected
               </span>
             ) : status?.is_configured ? (
-              <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-2.5 py-1 text-xs font-semibold text-amber-400">
-                <AlertCircle className="h-3.5 w-3.5" /> {lastTestState === 'invalid' ? 'Invalid Key' : 'Configured (Untested)'}
+              <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-2.5 py-1 text-xs font-semibold text-amber-600 dark:text-amber-400">
+                <AlertCircle className="h-3.5 w-3.5" /> {lastTestState === 'error' ? 'Unreachable / Error' : 'Configured (Untested)'}
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1 rounded-md bg-error-500/15 px-2.5 py-1 text-xs font-semibold text-error-400">
-                <AlertCircle className="h-3.5 w-3.5" /> Missing Key
+              <span className="inline-flex items-center gap-1 rounded-md bg-error-500/15 px-2.5 py-1 text-xs font-semibold text-error-600 dark:text-error-400">
+                <AlertCircle className="h-3.5 w-3.5" /> Not Configured
               </span>
             )}
           </div>
           <div className="mt-1.5 text-[11px] dark:text-slate-400 text-slate-500">
-            Fallback ({status?.fallback_provider ?? 'Playwright'}): {status?.fallback_configured ? 'Configured' : 'Not configured'}
+            Browser:{' '}
+            <strong className={browserAvailable === true ? 'text-accent-600 dark:text-accent-400' : browserAvailable === false ? 'text-error-500' : ''}>
+              {browserAvailable === true ? 'Available' : browserAvailable === false ? 'Unavailable' : 'Untested'}
+            </strong>
           </div>
         </div>
 
         <div className="rounded-2xl border dark:border-slate-800 dark:bg-slate-900/60 border-slate-200 bg-white p-4">
-          <div className="text-[11px] font-semibold uppercase tracking-wide dark:text-slate-400 text-slate-500">Capture Usage</div>
-          <div className="mt-1.5 text-base font-bold dark:text-white text-slate-900">
-            {stats.captured_count} captured / {stats.failed_count} failed
+          <div className="text-[11px] font-semibold uppercase tracking-wide dark:text-slate-400 text-slate-500">Captures &amp; Failures</div>
+          <div className="mt-1.5 text-base font-bold dark:text-white text-slate-900 tabular-nums">
+            {stats.captured_count} ok / {stats.failed_count} failed
           </div>
-          <div className="mt-1 text-[11px] dark:text-slate-400 text-slate-500">
-            Last 30 days: {stats.last_30d_captured} captures
-            {cfg?.usage_summary?.provider_quota_remaining ? ` · Provider remaining: ${cfg.usage_summary.provider_quota_remaining}` : ''}
+          <div className="mt-1 text-[11px] dark:text-slate-400 text-slate-500 tabular-nums">
+            30d: {stats.last_30d_captured} · PW: {stats.playwright_captured_count ?? 0} · S1: {stats.screenshotone_captured_count ?? 0}
+          </div>
+        </div>
+
+        <div className="rounded-2xl border dark:border-slate-800 dark:bg-slate-900/60 border-slate-200 bg-white p-4">
+          <div className="text-[11px] font-semibold uppercase tracking-wide dark:text-slate-400 text-slate-500">Latency &amp; Storage</div>
+          <div className="mt-1.5 text-base font-bold dark:text-white text-slate-900 tabular-nums">
+            {avgDurationMs !== null ? `${avgDurationMs} ms` : '—'}
+          </div>
+          <div className="mt-1 text-[11px] dark:text-slate-400 text-slate-500 tabular-nums">
+            Avg duration · Storage: {formatBytes(storageBytes)}
           </div>
         </div>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2 rounded-2xl border dark:border-slate-800 dark:bg-slate-900/50 border-slate-200 bg-white p-5 text-xs">
+      {/* Fallback Status + Last Success / Error */}
+      <div className="grid gap-3 sm:grid-cols-3 rounded-2xl border dark:border-slate-800 dark:bg-slate-900/50 border-slate-200 bg-white p-5 text-xs">
         <div>
-          <div className="font-semibold dark:text-slate-300 text-slate-700">Last Successful API Test</div>
+          <div className="font-semibold dark:text-slate-300 text-slate-700">Optional Fallback (ScreenshotOne)</div>
+          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+            <span className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${fallbackEnabled ? 'bg-accent-500/15 text-accent-600 dark:text-accent-400' : 'bg-slate-500/20 text-slate-500 dark:text-slate-400'}`}>
+              {fallbackEnabled ? 'Enabled' : 'Disabled'}
+            </span>
+            <span className="dark:text-slate-400 text-slate-600">
+              {status?.fallback_configured ? 'Key set' : 'Key missing'}
+              {status?.fallback_has_secret_key ? ' · Signed HMAC' : ''}
+            </span>
+          </div>
+          {fallbackHealthy !== null && (
+            <div className={`mt-1 text-[11px] ${fallbackHealthy ? 'text-accent-600 dark:text-accent-400' : 'text-error-500'}`}>
+              {fallbackHealthy ? 'Fallback healthy' : fallbackError || 'Fallback check failed'}
+            </div>
+          )}
+          {cfg?.usage_summary?.provider_quota_remaining && (
+            <div className="mt-0.5 text-[11px] dark:text-slate-500 text-slate-400">
+              Quota remaining: {cfg.usage_summary.provider_quota_remaining}
+            </div>
+          )}
+        </div>
+
+        <div>
+          <div className="font-semibold dark:text-slate-300 text-slate-700">Last Successful Screenshot</div>
           <div className="mt-1 dark:text-slate-400 text-slate-500">
-            {cfg?.last_success_at ? `${formatTimestamp(cfg.last_success_at, timeZone)} ${timeZone.id}` : 'No successful API test recorded yet'}
+            {cfg?.last_success_at ? `${formatTimestamp(cfg.last_success_at, timeZone)} ${timeZone.id}` : 'No successful test capture recorded yet'}
           </div>
           {cfg?.last_tested_at && (
             <div className="mt-1 text-[11px] dark:text-slate-500 text-slate-400">
@@ -579,12 +1386,80 @@ function ScreenshotConfigTab() {
             </div>
           )}
         </div>
+
         <div>
-          <div className="font-semibold dark:text-slate-300 text-slate-700">Last API Error</div>
-          <div className={`mt-1 ${cfg?.last_error ? 'text-error-400' : 'dark:text-slate-400 text-slate-500'}`}>
+          <div className="font-semibold dark:text-slate-300 text-slate-700">Last Error</div>
+          <div className={`mt-1 break-words ${cfg?.last_error ? 'text-error-500' : 'dark:text-slate-400 text-slate-500'}`}>
             {cfg?.last_error ?? 'None'}
           </div>
         </div>
+      </div>
+
+      {/* Live Test Capture Control */}
+      <div className="rounded-2xl border dark:border-slate-800 dark:bg-slate-900/60 border-slate-200 bg-white p-5 space-y-4">
+        <div>
+          <h3 className="text-sm font-semibold dark:text-white text-slate-900">Capture Test Screenshot</h3>
+          <p className="mt-0.5 text-xs dark:text-slate-400 text-slate-500">
+            Runs an SSRF-guarded capture through Playwright (or ScreenshotOne fallback if enabled). Does not modify any customer incident.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <input
+            type="text"
+            value={testUrl}
+            onChange={(e) => setTestUrl(e.target.value)}
+            placeholder="https://example.com"
+            aria-label="Test screenshot URL"
+            className="min-w-[220px] flex-1 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-primary-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+          />
+          <select
+            aria-label="Test screenshot format"
+            value={testFormat}
+            onChange={(e) => setTestFormat(e.target.value as 'png' | 'jpeg')}
+            className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 outline-none focus:border-primary-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+          >
+            <option value="png">PNG</option>
+            <option value="jpeg">JPEG</option>
+          </select>
+          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200">
+            <input
+              type="checkbox"
+              checked={testFullPage}
+              onChange={(e) => setTestFullPage(e.target.checked)}
+              className="h-3.5 w-3.5 accent-primary-600"
+            />
+            Full page
+          </label>
+          <button
+            type="button"
+            onClick={() => void runCaptureTest()}
+            disabled={busy}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-accent-600 px-4 py-2 text-xs font-semibold text-white hover:bg-accent-700 disabled:opacity-50"
+          >
+            {capturing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Camera className="h-3.5 w-3.5" />}
+            {capturing ? 'Capturing...' : 'Capture Test Screenshot'}
+          </button>
+        </div>
+
+        {status?.test_capture?.image_data_url && (
+          <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-950/60 dark:border-slate-700">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2 text-[11px] dark:border-slate-800 dark:bg-slate-900">
+              <span className="font-semibold dark:text-slate-200 text-slate-700">
+                Captured via <strong className="uppercase">{status.test_capture.provider}</strong> · {status.test_capture.format.toUpperCase()}
+                {status.test_capture.full_page ? ' (full page)' : ''}
+              </span>
+              <span className="font-mono text-slate-500 dark:text-slate-400">
+                {status.test_capture.duration_ms} ms · {formatBytes(status.test_capture.size_bytes)}
+              </span>
+            </div>
+            <img
+              src={status.test_capture.image_data_url}
+              alt={`Test capture of ${status.test_capture.url}`}
+              className="max-h-96 w-full object-contain bg-slate-950"
+            />
+          </div>
+        )}
       </div>
     </div>
   );
@@ -703,16 +1578,16 @@ function ApiVoidConfigTab() {
     parkedState === 'available'
       ? 'Available'
       : parkedState === 'permission_denied'
-      ? 'Permission Denied'
-      : parkedState === 'insufficient_credits'
-      ? 'Insufficient Credits'
-      : parkedState === 'ip_restricted'
-      ? 'IP Restricted'
-      : parkedState === 'error'
-      ? 'Failed'
-      : parkedState === 'missing'
-      ? 'Missing Key'
-      : 'Untested';
+        ? 'Permission Denied'
+        : parkedState === 'insufficient_credits'
+          ? 'Insufficient Credits'
+          : parkedState === 'ip_restricted'
+            ? 'IP Restricted'
+            : parkedState === 'error'
+              ? 'Failed'
+              : parkedState === 'missing'
+                ? 'Missing Key'
+                : 'Untested';
 
   return (
     <div className="space-y-6">
@@ -774,11 +1649,10 @@ function ApiVoidConfigTab() {
       {testFeedback && (
         <div
           role="status"
-          className={`flex items-start gap-2 rounded-xl border px-4 py-3 text-xs ${
-            testFeedback.ok
-              ? 'border-accent-500/30 bg-accent-500/10 text-accent-700 dark:text-accent-300'
-              : 'border-error-500/30 bg-error-500/10 text-error-600 dark:text-error-400'
-          }`}
+          className={`flex items-start gap-2 rounded-xl border px-4 py-3 text-xs ${testFeedback.ok
+            ? 'border-accent-500/30 bg-accent-500/10 text-accent-700 dark:text-accent-300'
+            : 'border-error-500/30 bg-error-500/10 text-error-600 dark:text-error-400'
+            }`}
         >
           {testFeedback.ok ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" /> : <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />}
           <span>{testFeedback.text}</span>
@@ -808,13 +1682,12 @@ function ApiVoidConfigTab() {
           <div className="text-[11px] font-semibold uppercase tracking-wide dark:text-slate-400 text-slate-500">Authentication Status</div>
           <div className="mt-1.5">
             <span
-              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold ${
-                authState === 'valid'
-                  ? 'bg-accent-500/15 text-accent-500'
-                  : authState === 'invalid' || authState === 'missing'
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold ${authState === 'valid'
+                ? 'bg-accent-500/15 text-accent-500'
+                : authState === 'invalid' || authState === 'missing'
                   ? 'bg-error-500/15 text-error-400'
                   : 'bg-amber-500/15 text-amber-400'
-              }`}
+                }`}
             >
               {authState === 'valid' ? <CheckCircle2 className="h-3.5 w-3.5" /> : <AlertCircle className="h-3.5 w-3.5" />}
               {authLabel}
@@ -829,13 +1702,12 @@ function ApiVoidConfigTab() {
           <div className="text-[11px] font-semibold uppercase tracking-wide dark:text-slate-400 text-slate-500">Parked Domain Permission</div>
           <div className="mt-1.5">
             <span
-              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold ${
-                parkedState === 'available'
-                  ? 'bg-accent-500/15 text-accent-500'
-                  : parkedState === 'unknown'
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold ${parkedState === 'available'
+                ? 'bg-accent-500/15 text-accent-500'
+                : parkedState === 'unknown'
                   ? 'bg-amber-500/15 text-amber-400'
                   : 'bg-error-500/15 text-error-400'
-              }`}
+                }`}
             >
               {parkedState === 'available' ? <CheckCircle2 className="h-3.5 w-3.5" /> : <AlertCircle className="h-3.5 w-3.5" />}
               {parkedLabel}

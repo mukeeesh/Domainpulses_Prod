@@ -1,6 +1,6 @@
 import { createClient } from "npm:@supabase/supabase-js@2.57.4";
 import { sendViaResend } from "../_shared/resend.ts";
-import { assertUserEmailVerified } from "../_shared/authGuard.ts";
+import { assertUserEmailVerified, assertUserPermission } from "../_shared/authGuard.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -691,6 +691,8 @@ Deno.serve(async (req: Request) => {
     if (callerUserId) {
       const unverifiedResp = await assertUserEmailVerified(admin, callerUserId, corsHeaders);
       if (unverifiedResp) return unverifiedResp;
+      const permResp = await assertUserPermission(admin, callerUserId, "can_brand_watch", corsHeaders);
+      if (permResp) return permResp;
 
       let query = admin
         .from("brand_keywords")

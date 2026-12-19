@@ -1,8 +1,10 @@
-import { CheckCircle2, AlertTriangle, Info, XCircle, X, Layers, Loader2 } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, Info, XCircle, X, Layers, Loader2, ShieldAlert } from 'lucide-react';
 import type { BulkAddResult } from '@/lib/api';
+import { MAX_MONITORED_DOMAINS_PER_USER } from '@/lib/domainLimit';
 
 interface BulkAddSummaryModalProps {
   result: BulkAddResult;
+  domainLimit?: number;
   lookupStats: { total: number; completed: number; failed: number } | null;
   onClose: () => void;
   onViewMonitored: () => void;
@@ -10,6 +12,7 @@ interface BulkAddSummaryModalProps {
 
 export function BulkAddSummaryModal({
   result,
+  domainLimit = MAX_MONITORED_DOMAINS_PER_USER,
   lookupStats,
   onClose,
   onViewMonitored,
@@ -19,16 +22,27 @@ export function BulkAddSummaryModal({
   const totalDuplicates = alreadyCount + batchDupCount;
   const duplicateNames = [...new Set([...result.alreadyMonitored, ...result.batchDuplicates])];
 
+  const isLimitOnly =
+    result.added.length === 0 && result.limitReached && totalDuplicates === 0;
   const isDuplicateOnly =
     result.added.length === 0 && totalDuplicates > 0 && result.failed.length === 0;
   const isFailureOnly =
-    result.added.length === 0 && totalDuplicates === 0 && result.failed.length > 0;
+    result.added.length === 0 && totalDuplicates === 0 && result.failed.length > 0 && !result.limitReached;
 
   const pendingLookups = lookupStats
     ? Math.max(0, lookupStats.total - lookupStats.completed - lookupStats.failed)
     : 0;
 
-  const headerConfig = isDuplicateOnly
+  const headerConfig = isLimitOnly
+    ? {
+        icon: ShieldAlert,
+        title: 'Monitoring Limit Reached',
+        subtitle: `Maximum of ${domainLimit} monitored domains per user reached. No additional domains were added.`,
+        border: 'border-warning-500/30',
+        bg: 'bg-warning-500/10',
+        iconColor: 'text-warning-500',
+      }
+    : isDuplicateOnly
     ? {
         icon: Info,
         title: `All ${totalDuplicates} domain${totalDuplicates === 1 ? '' : 's'} already monitored`,
@@ -159,6 +173,27 @@ export function BulkAddSummaryModal({
               </div>
             )}
 
+            {result.limitReached && result.limitSkipped.length > 0 && (
+              <div className="rounded-xl border border-warning-500/30 bg-warning-500/10 px-4 py-3 text-xs">
+                <div className="flex items-center gap-2 font-semibold text-warning-800 dark:text-warning-300 text-sm">
+                  <ShieldAlert className="h-4 w-4 shrink-0" />
+                  <span>
+                    Monitoring Limit Reached — {result.limitSkipped.length} domain{result.limitSkipped.length === 1 ? '' : 's'} skipped
+                  </span>
+                </div>
+                <p className="mt-1 text-warning-700 dark:text-warning-200/90">
+                  Each user can monitor up to {domainLimit} domains. Only permitted additions within the limit were accepted.
+                </p>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {result.limitSkipped.map((name) => (
+                    <span key={name} className="rounded-md bg-warning-500/15 px-2 py-0.5 font-mono text-xs text-warning-900 dark:text-warning-200">
+                      {name}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {result.failed.length > 0 && (
               <div className="rounded-xl border border-error-500/25 bg-error-500/10 px-4 py-3 text-xs">
                 <div className="flex items-center gap-2 font-semibold text-error-600 dark:text-error-400 text-sm">
@@ -183,7 +218,7 @@ export function BulkAddSummaryModal({
               Your total domains under monitoring
             </span>
             <span className="text-base font-bold dark:text-white text-slate-900 tabular-nums">
-              {result.totalMonitoredAfter}
+              {result.totalMonitoredAfter} / {domainLimit}
             </span>
           </div>
         </div>

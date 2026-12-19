@@ -12,6 +12,9 @@ try {
   const entryPoints = [
     path.join(repoRoot, 'tests', 'security.otp.test.ts'),
     path.join(repoRoot, 'tests', 'dashboard.ui.test.tsx'),
+    path.join(repoRoot, 'tests', 'admin.and.auth.test.tsx'),
+    path.join(repoRoot, 'tests', 'domain-limit.test.tsx'),
+    path.join(repoRoot, 'tests', 'screenshot.dp025.test.ts'),
   ];
 
   const outFiles = [];
