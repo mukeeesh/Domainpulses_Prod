@@ -3,7 +3,7 @@ import {
   Plus, RefreshCw, Radar, Loader2, AlertCircle, Globe, Search,
   Sun, Moon, Clock, Layers, PanelLeftClose, PanelLeftOpen, Settings,
   Trash2, FileSpreadsheet, FileText as FileTextIcon, CheckCircle2,
-  LogOut, Shield, TicketCheck, Info, Activity, ChevronDown, Bell, Building2, CheckCircle2 as VerifiedIcon, Download,
+  LogOut, Shield, TicketCheck, Info, Activity, ChevronDown, Bell, Building2, Download,
 } from 'lucide-react';
 import type { Domain, DomainIntel } from '@/lib/supabase';
 import { fetchDomains, deleteDomain, toggleDomain, runChecks, addDomainsBulk, runBulkDomainLookups, fetchCveFindings, fetchDomainIntel, fetchMonitoringIncidents, fetchEmailAlerts, fetchBrandAbuseAlerts, lookupDomainIntel, getAlertEmail, setAlertEmail, sendTestAlertEmail, type BulkAddResult } from '@/lib/api';
