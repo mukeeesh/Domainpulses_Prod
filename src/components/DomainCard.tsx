@@ -28,6 +28,7 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
   const [showParkedModal, setShowParkedModal] = useState(false);
   const [showRepModal, setShowRepModal] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [checkFailed, setCheckFailed] = useState(false);
   const [intel, setIntel] = useState<DomainIntel | null>(() => getCachedDomainIntel(domain.id) ?? null);
   const [intelLoading, setIntelLoading] = useState(false);
   const [intelError, setIntelError] = useState<string | null>(null);
@@ -167,8 +168,11 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
     e.stopPropagation();
     if (!onRefresh) return;
     setRefreshing(true);
+    setCheckFailed(false);
     try {
       await onRefresh(domain);
+    } catch {
+      setCheckFailed(true);
     } finally {
       setRefreshing(false);
     }
@@ -220,15 +224,6 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
               <h3 className="break-words font-semibold leading-snug text-white" title={domain.name}>{domain.name}</h3>
-              {!domain.enabled ? (
-                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-amber-400 ring-1 ring-amber-500/35">
-                  Paused
-                </span>
-              ) : (
-                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium tracking-wide text-emerald-400 ring-1 ring-emerald-500/25">
-                  Monitoring
-                </span>
-              )}
               {domain.id.startsWith('guest-') ? (
                 domain.reputation_badge === 'CLEAN' || domain.reputation_badge === 'MALICIOUS' || domain.reputation_badge === 'SUSPICIOUS' ? (
                   <button
@@ -323,6 +318,30 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
         </div>
 
         <div className="relative flex shrink-0 items-center gap-1">
+          {refreshing ? (
+            <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-blue-500/15 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-blue-400 ring-1 ring-blue-500/35">
+              <span className="h-1.5 w-1.5 rounded-full bg-blue-400 animate-pulse" />
+              CHECKING
+            </span>
+          ) : checkFailed ? (
+            <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-red-500/15 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-red-400 ring-1 ring-red-500/35">
+              <span className="h-1.5 w-1.5 rounded-full bg-red-400" />
+              CHECK FAILED
+            </span>
+          ) : !domain.enabled ? (
+            <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-amber-400 ring-1 ring-amber-500/35">
+              <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+              PAUSED
+            </span>
+          ) : (
+            <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-emerald-400 ring-1 ring-emerald-500/35">
+              <span className="relative flex h-1.5 w-1.5">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-emerald-400" />
+              </span>
+              MONITORING
+            </span>
+          )}
           {onRefresh && (
             <button
               onClick={handleRefresh}

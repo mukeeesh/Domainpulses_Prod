@@ -718,6 +718,7 @@ function Dashboard({
     };
   }, [exportOpen]);
   const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null);
+  const [bulkToggling, setBulkToggling] = useState(false);
   // Guards against duplicate concurrent scans (toolbar Refresh All Domains / bulk refresh)
   const scanInFlightRef = useRef(false);
   const { theme, toggleTheme, timeZone, setTimeZoneId, profile } = useApp();
@@ -989,6 +990,79 @@ function Dashboard({
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Toggle failed');
+    }
+  };
+
+  const handleBulkToggleMonitoring = async (enable: boolean) => {
+    if (bulkToggling || checkedIds.size === 0) return;
+    const eligible = filtered.filter((d) => checkedIds.has(d.id) && (enable ? !d.enabled : d.enabled));
+    if (eligible.length === 0) {
+      setCheckMessage(
+        enable
+          ? 'No paused domains selected to resume.'
+          : 'No active monitoring domains selected to pause.',
+      );
+      return;
+    }
+
+    setBulkToggling(true);
+    setError(null);
+    setCheckMessage(null);
+
+    try {
+      const succeededIds = new Set<string>();
+      const failedIds: string[] = [];
+
+      if (!isAuthenticated) {
+        for (const d of eligible) succeededIds.add(d.id);
+      } else {
+        const results = await Promise.allSettled(
+          eligible.map(async (d) => {
+            if (!d.id.startsWith('guest-')) {
+              await toggleDomain(d.id, enable);
+            }
+            return d.id;
+          }),
+        );
+        results.forEach((res, idx) => {
+          if (res.status === 'fulfilled') {
+            succeededIds.add(res.value);
+          } else {
+            failedIds.push(eligible[idx].name);
+          }
+        });
+      }
+
+      if (succeededIds.size > 0) {
+        setDomains((prev) =>
+          prev.map((d) => (succeededIds.has(d.id) ? { ...d, enabled: enable } : d)),
+        );
+        setCheckedIds((prev) => {
+          const next = new Set(prev);
+          succeededIds.forEach((id) => next.delete(id));
+          return next;
+        });
+      }
+
+      const actionLabel = enable ? 'Resumed monitoring for' : 'Paused monitoring for';
+      if (succeededIds.size > 0 && failedIds.length === 0) {
+        setCheckMessage(
+          `${actionLabel} ${succeededIds.size} domain${succeededIds.size === 1 ? '' : 's'}.`,
+        );
+      } else if (succeededIds.size > 0 && failedIds.length > 0) {
+        setCheckMessage(
+          `${actionLabel} ${succeededIds.size} domain${succeededIds.size === 1 ? '' : 's'}.`,
+        );
+        setError(
+          `Failed to update ${failedIds.length} domain${failedIds.length === 1 ? '' : 's'}: ${failedIds.join(', ')}`,
+        );
+      } else {
+        setError(
+          `Failed to ${enable ? 'resume' : 'pause'} monitoring for ${failedIds.length} domain${failedIds.length === 1 ? '' : 's'}: ${failedIds.join(', ')}`,
+        );
+      }
+    } finally {
+      setBulkToggling(false);
     }
   };
 
@@ -1859,36 +1933,18 @@ function Dashboard({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={async () => {
-                    const targets = Array.from(checkedIds);
-                    if (targets.length === 0) return;
-                    setDomains((prev) => prev.map((d) => (checkedIds.has(d.id) ? { ...d, enabled: true } : d)));
-                    if (isAuthenticated) {
-                      await Promise.allSettled(targets.filter((id) => !id.startsWith('guest-')).map((id) => toggleDomain(id, true)));
-                    }
-                    setCheckMessage(`Resumed monitoring for ${targets.length} selected domain${targets.length === 1 ? '' : 's'}.`);
-                    setCheckedIds(new Set());
-                  }}
-                  disabled={checkedIds.size === 0}
-                  title="Resume monitoring for all selected domains"
+                  onClick={() => void handleBulkToggleMonitoring(true)}
+                  disabled={bulkToggling || checkedIds.size === 0}
+                  title="Resume monitoring for all selected paused domains"
                   className="flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-600 transition-colors hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-45 dark:text-emerald-300"
                 >
-                  Monitor Domains
+                  Resume Monitoring
                 </button>
                 <button
                   type="button"
-                  onClick={async () => {
-                    const targets = Array.from(checkedIds);
-                    if (targets.length === 0) return;
-                    setDomains((prev) => prev.map((d) => (checkedIds.has(d.id) ? { ...d, enabled: false } : d)));
-                    if (isAuthenticated) {
-                      await Promise.allSettled(targets.filter((id) => !id.startsWith('guest-')).map((id) => toggleDomain(id, false)));
-                    }
-                    setCheckMessage(`Paused ${targets.length} selected domain${targets.length === 1 ? '' : 's'}.`);
-                    setCheckedIds(new Set());
-                  }}
-                  disabled={checkedIds.size === 0}
-                  title="Pause monitoring for all selected domains"
+                  onClick={() => void handleBulkToggleMonitoring(false)}
+                  disabled={bulkToggling || checkedIds.size === 0}
+                  title="Pause monitoring for all selected active domains"
                   className="flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-semibold text-amber-600 transition-colors hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-45 dark:text-amber-300"
                 >
                   Pause Monitoring
