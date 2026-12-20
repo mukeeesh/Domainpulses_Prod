@@ -1,0 +1,104 @@
+.gitignore:1: trailing whitespace.
+[32m+[m[41m[m
+.gitignore:2: trailing whitespace.
+[32m+[m[32m# Logs[m[41m[m
+.gitignore:3: trailing whitespace.
+[32m+[m[32mlogs/[m[41m[m
+.gitignore:11: trailing whitespace.
+[32m+[m[32m# Dependencies[m[41m[m
+.gitignore:12: trailing whitespace.
+[32m+[m[32mnode_modules/[m[41m[m
+.gitignore:13: trailing whitespace.
+[32m+[m[41m[m
+.gitignore:14: trailing whitespace.
+[32m+[m[32m# Build output[m[41m[m
+.gitignore:15: trailing whitespace.
+[32m+[m[32mdist/[m[41m[m
+.gitignore:16: trailing whitespace.
+[32m+[m[32mdist-ssr/[m[41m[m
+.gitignore:17: trailing whitespace.
+[32m+[m[41m[m
+.gitignore:18: trailing whitespace.
+[32m+[m[32m# Local files[m[41m[m
+.gitignore:21: trailing whitespace.
+[32m+[m[32m# Environment variables and secrets[m[41m[m
+.gitignore:22: trailing whitespace.
+[32m+[m[32m.env[m[41m[m
+.gitignore:23: trailing whitespace.
+[32m+[m[32m.env.*[m[41m[m
+.gitignore:24: trailing whitespace.
+[32m+[m[32m!.env.example[m[41m[m
+.gitignore:25: trailing whitespace.
+[32m+[m[32m.env*[m[41m[m
+.gitignore:26: trailing whitespace.
+[32m+[m[32msupabase/.env[m[41m[m
+.gitignore:27: trailing whitespace.
+[32m+[m[41m[m
+.gitignore:28: trailing whitespace.
+[32m+[m[32m# API keys[m[41m[m
+.gitignore:29: trailing whitespace.
+[32m+[m[32mApi keys.txt[m[41m[m
+.gitignore:30: trailing whitespace.
+[32m+[m[32mapi_keys.txt[m[41m[m
+.gitignore:31: trailing whitespace.
+[32m+[m[32m*.pem[m[41m[m
+.gitignore:32: trailing whitespace.
+[32m+[m[32m*.key[m[41m[m
+.gitignore:33: trailing whitespace.
+[32m+[m[41m[m
+.gitignore:34: trailing whitespace.
+[32m+[m[32m# Supabase[m[41m[m
+.gitignore:35: trailing whitespace.
+[32m+[m[32msupabase/.temp/[m[41m[m
+.gitignore:36: trailing whitespace.
+[32m+[m[41m[m
+.gitignore:37: trailing whitespace.
+[32m+[m[32m# Hosting[m[41m[m
+.gitignore:38: trailing whitespace.
+[32m+[m[32m.netlify/[m[41m[m
+.gitignore:39: trailing whitespace.
+[32m+[m[32m.vercel/[m[41m[m
+.gitignore:40: trailing whitespace.
+[32m+[m[41m[m
+.gitignore:41: trailing whitespace.
+[32m+[m[32m# IDE[m[41m[m
+.gitignore:44: trailing whitespace.
+[32m+[m[32m.idea/[m[41m[m
+.gitignore:45: trailing whitespace.
+[32m+[m[41m[m
+.gitignore:46: trailing whitespace.
+[32m+[m[32m# OS files[m[41m[m
+.gitignore:48: trailing whitespace.
+[32m+[m[32mThumbs.db[m[41m[m
+.gitignore:49: trailing whitespace.
+[32m+[m[41m[m
+.gitignore:50: trailing whitespace.
+[32m+[m[32m# Visual Studio[m[41m[m
+.gitignore:57: trailing whitespace.
+[32m+[m[32m# Python[m[41m[m
+.gitignore:58: trailing whitespace.
+[32m+[m[32m__pycache__/[m[41m[m
+.gitignore:59: trailing whitespace.
+[32m+[m[32m*.py[cod][m[41m[m
+.gitignore:60: trailing whitespace.
+[32m+[m[32m*.pyo[m[41m[m
+.gitignore:61: trailing whitespace.
+[32m+[m[41m[m
+.gitignore:62: trailing whitespace.
+[32m+[m[32m# Dyad[m[41m[m
+.gitignore:63: trailing whitespace.
+[32m+[m[32m.dyad/[m[41m[m
+.gitignore:64: trailing whitespace.
+[32m+[m[41m[m
+.gitignore:65: trailing whitespace.
+[32m+[m[32m# Local project directories[m[41m[m
+.gitignore:66: trailing whitespace.
+[32m+[m[32m/Domainpulses_Prod/[m[41m[m
+.gitignore:67: trailing whitespace.
+[32m+[m[32m/Osintgram/[m[41m[m
+.gitignore:68: trailing whitespace.
+[32m+[m[32m/Powerful_Tool/[m[41m[m
+.gitignore:70: trailing whitespace.
+[32m+[m[32m/Api keys.txt[m[41m[m
+.gitignore:72: trailing whitespace.
+[32m+[m[32m/Api keys.txt[m[41m[m

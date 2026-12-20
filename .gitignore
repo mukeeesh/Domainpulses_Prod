@@ -1,4 +1,6 @@
-logs
+
+# Logs
+logs/
 *.log
 npm-debug.log*
 yarn-debug.log*
@@ -6,27 +8,71 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
-node_modules
-dist
-dist-ssr
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+dist-ssr/
+
+# Local files
 *.local
 
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+.env*
+supabase/.env
+
+# API keys
+Api keys.txt
+api_keys.txt
+*.pem
+*.key
+
+# Supabase
+supabase/.temp/
+
+# Hosting
+.netlify/
+.vercel/
+
+# IDE
 .vscode/*
 !.vscode/extensions.json
-.idea
+.idea/
+
+# OS files
 .DS_Store
+Thumbs.db
+
+# Visual Studio
 *.suo
 *.ntvs*
 *.njsproj
 *.sln
 *.sw?
-.env
-.env.*
-!.env.example
-supabase/.env
-supabase/.temp
-.netlify
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Dyad
 .dyad/
 
-.vercel
-.env*
+# Local project directories
+/Domainpulses_Prod/
+/Osintgram/
+/Powerful_Tool/
+
+/Api keys.txt
+
+/Api keys.txt
+
+/Api keys.txt
+
+/Api keys.txt
+
+/Api keys.txt
