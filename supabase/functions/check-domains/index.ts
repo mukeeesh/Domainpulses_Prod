@@ -486,6 +486,144 @@ async function dispatchEmailAndLog(
     return { delivered: false, status: "not_configured", messageId: null, senderEmail: null, error: msg };
   }
 
+  // Centralized pre-dispatch eligibility recheck (DP-027):
+  // Never dispatch an automated monitoring alert if the domain was paused, removed,
+  // or reassigned after the check started.
+  const { data: liveDomain, error: liveDomainErr } = await admin
+    .from("domains")
+    .select("id, user_id, enabled")
+    .eq("id", params.domain.id)
+    .maybeSingle();
+
+  if (liveDomainErr || !liveDomain) {
+    const msg = "Alert suppressed — domain was removed from monitoring before dispatch.";
+    await recordAlert({
+      accepted: false,
+      deliveryStatus: "suppressed",
+      senderEmail: null,
+      providerMessageId: null,
+      providerResponse: { reason: msg, code: "DOMAIN_NOT_FOUND" },
+      httpStatus: null,
+      permanentFailure: true,
+      errorText: msg,
+    });
+    return { delivered: false, status: "suppressed", messageId: null, senderEmail: null, error: msg };
+  }
+
+  if (liveDomain.user_id !== params.domain.user_id) {
+    const msg = "Alert suppressed — domain ownership mismatch detected before dispatch.";
+    await recordAlert({
+      accepted: false,
+      deliveryStatus: "suppressed",
+      senderEmail: null,
+      providerMessageId: null,
+      providerResponse: { reason: msg, code: "OWNERSHIP_MISMATCH" },
+      httpStatus: null,
+      permanentFailure: true,
+      errorText: msg,
+    });
+    return { delivered: false, status: "suppressed", messageId: null, senderEmail: null, error: msg };
+  }
+
+  if (liveDomain.enabled !== true) {
+    const msg = "Alert suppressed — monitoring is PAUSED for this domain.";
+    await recordAlert({
+      accepted: false,
+      deliveryStatus: "suppressed",
+      senderEmail: null,
+      providerMessageId: null,
+      providerResponse: { reason: msg, code: "MONITORING_PAUSED" },
+      httpStatus: null,
+      permanentFailure: true,
+      errorText: msg,
+    });
+    return { delivered: false, status: "suppressed", messageId: null, senderEmail: null, error: msg };
+  }
+
+  // Enforce account & paid-plan eligibility before dispatching email alerts.
+  // Free/guest users must create/upgrade an account and do not trigger automated alerts.
+  if (!liveDomain.user_id) {
+    const msg = "Alert suppressed — authenticated account required for email alerts.";
+    await recordAlert({
+      accepted: false,
+      deliveryStatus: "suppressed",
+      senderEmail: null,
+      providerMessageId: null,
+      providerResponse: { reason: msg, code: "ACCOUNT_REQUIRED" },
+      httpStatus: null,
+      permanentFailure: true,
+      errorText: msg,
+    });
+    return { delivered: false, status: "suppressed", messageId: null, senderEmail: null, error: msg };
+  }
+
+  const { data: ownerProfile } = await admin
+    .from("profiles")
+    .select("role, membership_status, paid_until, verified_by_admin, email_alerts_enabled")
+    .eq("id", liveDomain.user_id)
+    .maybeSingle();
+
+  const op = ownerProfile as {
+    role?: string | null;
+    membership_status?: string | null;
+    paid_until?: string | null;
+    verified_by_admin?: boolean | null;
+    email_alerts_enabled?: boolean | null;
+  } | null;
+
+  if (!op) {
+    const msg = "Alert suppressed — account profile not found.";
+    await recordAlert({
+      accepted: false,
+      deliveryStatus: "suppressed",
+      senderEmail: null,
+      providerMessageId: null,
+      providerResponse: { reason: msg, code: "ACCOUNT_REQUIRED" },
+      httpStatus: null,
+      permanentFailure: true,
+      errorText: msg,
+    });
+    return { delivered: false, status: "suppressed", messageId: null, senderEmail: null, error: msg };
+  }
+
+  if (op.email_alerts_enabled === false) {
+    const msg = "Alert suppressed — email notifications are disabled in account settings.";
+    await recordAlert({
+      accepted: false,
+      deliveryStatus: "suppressed",
+      senderEmail: null,
+      providerMessageId: null,
+      providerResponse: { reason: msg, code: "ALERTS_DISABLED" },
+      httpStatus: null,
+      permanentFailure: false,
+      errorText: msg,
+    });
+    return { delivered: false, status: "suppressed", messageId: null, senderEmail: null, error: msg };
+  }
+
+  const isAdminOwner = op.role === "admin";
+  const paidUntilMs = op.paid_until ? new Date(op.paid_until).getTime() : NaN;
+  const isActivePaidOwner =
+    op.membership_status === "PAID" &&
+    op.verified_by_admin === true &&
+    Number.isFinite(paidUntilMs) &&
+    paidUntilMs > Date.now();
+
+  if (!isAdminOwner && !isActivePaidOwner) {
+    const msg = "Alert suppressed — free or expired account does not receive automated email alerts.";
+    await recordAlert({
+      accepted: false,
+      deliveryStatus: "suppressed",
+      senderEmail: null,
+      providerMessageId: null,
+      providerResponse: { reason: msg, code: "FREE_PLAN_RESTRICTED" },
+      httpStatus: null,
+      permanentFailure: true,
+      errorText: msg,
+    });
+    return { delivered: false, status: "suppressed", messageId: null, senderEmail: null, error: msg };
+  }
+
   const sendRes = await sendViaResend({
     to: [params.recipient],
     subject: params.subject,

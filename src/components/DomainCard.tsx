@@ -39,12 +39,32 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
   const [outageShotUrl, setOutageShotUrl] = useState<string | null>(() =>
     domain.outage_screenshot_path ? getCachedSignedUrl(domain.outage_screenshot_path) : null,
   );
-  const [fallbackShotUrl, setFallbackShotUrl] = useState<string | null>(() =>
-    !domain.recovery_screenshot_path && !domain.outage_screenshot_path && domain.latest_screenshot_path
+  const readSavedShot = (): { url: string; at: string } | null => {
+    try {
+      const raw = window.localStorage.getItem(`domainpulses_last_shot_${domain.id}`);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as { url?: string; at?: string };
+      return parsed?.url ? { url: parsed.url, at: parsed.at ?? '' } : null;
+    } catch {
+      return null;
+    }
+  };
+  const saveShotLocally = (url: string, at: string) => {
+    try {
+      window.localStorage.setItem(`domainpulses_last_shot_${domain.id}`, JSON.stringify({ url, at }));
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  const [fallbackShotUrl, setFallbackShotUrl] = useState<string | null>(() => {
+    const saved = readSavedShot();
+    if (saved?.url) return saved.url;
+    return !domain.recovery_screenshot_path && !domain.outage_screenshot_path && domain.latest_screenshot_path
       ? getCachedSignedUrl(domain.latest_screenshot_path)
-      : null,
-  );
-  const [fallbackShotAt, setFallbackShotAt] = useState<string | null>(null);
+      : null;
+  });
+  const [fallbackShotAt, setFallbackShotAt] = useState<string | null>(() => readSavedShot()?.at ?? null);
   const [previewShot, setPreviewShot] = useState<{
     url: string;
     label: string;
@@ -170,7 +190,17 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
     setRefreshing(true);
     setCheckFailed(false);
     try {
-      await onRefresh(domain);
+      const [shotRes] = await Promise.allSettled([
+        captureTestScreenshot({ url: domain.url, format: 'png', full_page: false }),
+        onRefresh(domain),
+      ]);
+      if (shotRes.status === 'fulfilled' && shotRes.value?.ok && shotRes.value.test_capture?.image_data_url) {
+        const freshUrl = shotRes.value.test_capture.image_data_url;
+        const nowIso = new Date().toISOString();
+        setFallbackShotUrl(freshUrl);
+        setFallbackShotAt(nowIso);
+        saveShotLocally(freshUrl, nowIso);
+      }
     } catch {
       setCheckFailed(true);
     } finally {
@@ -197,10 +227,19 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
   return (
     <div
       onClick={onClick}
-      className={`group relative cursor-pointer overflow-hidden rounded-2xl border bg-slate-900/50 p-5 backdrop-blur-sm transition-all hover:bg-slate-900/80 ${
-        selected ? 'border-primary-500 ring-1 ring-primary-500/40' : 'border-slate-800 hover:border-slate-700'
+      className={`group relative cursor-pointer overflow-hidden rounded-2xl border bg-[#0a1220]/80 p-3 backdrop-blur-md transition-all duration-200 hover:bg-[#0d1729]/90 ${
+        selected
+          ? 'border-cyan-400/80 ring-1 ring-cyan-400/40 shadow-[0_0_24px_-8px_rgba(34,211,238,0.45)]'
+          : 'border-slate-700/70 hover:border-cyan-500/50 hover:shadow-[0_0_22px_-10px_rgba(34,211,238,0.35)]'
       }`}
     >
+      <div
+        className={`pointer-events-none absolute inset-x-0 top-0 h-[2px] ${
+          !domain.enabled
+            ? 'bg-gradient-to-r from-transparent via-amber-400/70 to-transparent'
+            : 'bg-gradient-to-r from-transparent via-cyan-400/70 to-emerald-400/70'
+        }`}
+      />
       {onCheck && (
         <div className="absolute left-3 top-3 z-10" onClick={(e) => e.stopPropagation()}>
           <input
@@ -307,10 +346,10 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
               )}
             </div>
             <div className="mt-0.5 flex flex-wrap items-center gap-1 text-xs text-slate-500">
-              <span className={monitor.text}>{monitor.label}</span>
+              {domain.enabled && <span className={monitor.text}>{monitor.label}</span>}
               {monitor.httpLabel && (
                 <span className={`font-semibold ${getHttpStatusBadgeStyle(domain.last_status_code).textClass}`}>
-                  · {monitor.httpLabel}
+                  {domain.enabled ? `· ${monitor.httpLabel}` : monitor.httpLabel}
                 </span>
               )}
             </div>
@@ -406,34 +445,26 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
         </div>
       </div>
 
-      {!domain.enabled && (
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-md bg-slate-500/10 px-2 py-0.5 text-xs font-medium text-slate-400">
-            Paused
-          </div>
-        </div>
-      )}
-
-      <div className="mt-4 grid grid-cols-3 gap-3">
-        <div className="rounded-lg bg-slate-950/40 p-3">
+      <div className="mt-2 grid grid-cols-3 gap-2">
+        <div className="rounded-lg bg-slate-950/40 px-2.5 py-2">
           <div className="flex items-center gap-1 text-xs text-slate-500">
             <Zap className="h-3 w-3" />
             <span>Response</span>
           </div>
-          <p className="mt-1 text-sm font-medium text-white tabular-nums">
+          <p className="mt-0.5 text-sm font-medium text-white tabular-nums">
             {formatResponseTime(domain.last_response_time_ms)}
           </p>
         </div>
-        <div className="rounded-lg bg-slate-950/40 p-3">
+        <div className="rounded-lg bg-slate-950/40 px-2.5 py-2">
           <div className="flex items-center gap-1 text-xs text-slate-500">
             <Clock className="h-3 w-3" />
             <span>Last check</span>
           </div>
-          <p className="mt-1 text-sm font-medium text-white">
+          <p className="mt-0.5 text-sm font-medium text-white">
             {formatRelativeTime(domain.last_checked_at)}
           </p>
         </div>
-        <div className="rounded-lg bg-slate-950/40 p-3">
+        <div className="rounded-lg bg-slate-950/40 px-2.5 py-2">
           <div className="flex items-center gap-1 text-xs text-slate-500">
             {sslState.kind === 'active' ? (
               <ShieldCheck className="h-3.5 w-3.5 text-accent-400" />
@@ -448,9 +479,9 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
             )}
             <span>SSL</span>
           </div>
-          <div className="mt-1">
+          <div className="mt-0.5 flex items-center gap-1.5 overflow-hidden whitespace-nowrap">
             <span
-              className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-[11px] font-semibold leading-tight ${
+              className={`inline-flex shrink-0 items-center rounded-md px-1.5 py-0.5 text-[10px] font-semibold leading-tight ${
                 sslState.kind === 'active'
                   ? 'bg-accent-500/15 text-accent-600 dark:text-accent-400'
                   : sslState.kind === 'expiring_soon'
@@ -463,24 +494,22 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
               {sslState.badge}
             </span>
             {(sslState.kind === 'active' || sslState.kind === 'expiring_soon') && sslState.subtext && (
-              <div className="mt-1 text-[11px] leading-snug">
-                <span
-                  className={`truncate tabular-nums font-medium ${
-                    sslState.kind === 'active'
-                      ? 'text-accent-500 dark:text-accent-400'
-                      : 'text-amber-500 dark:text-amber-300'
-                  }`}
-                >
-                  {sslState.subtext}
-                </span>
-              </div>
+              <span
+                className={`truncate text-sm font-medium tabular-nums ${
+                  sslState.kind === 'active'
+                    ? 'text-accent-500 dark:text-accent-400'
+                    : 'text-amber-500 dark:text-amber-300'
+                }`}
+              >
+                {sslState.subtext}
+              </span>
             )}
           </div>
         </div>
       </div>
 
       {/* Compact Network/HTTP Layer + Screenshot Quick Triggers */}
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800/70 bg-slate-950/50 px-3 py-2 text-[11px]">
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800/70 bg-slate-950/50 px-2.5 py-1.5 text-[11px]">
         <div className="flex flex-wrap items-center gap-2">
           <span
             className={`inline-flex items-center gap-1 font-semibold ${
@@ -627,7 +656,7 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
           <img
             src={recoveryShotUrl}
             alt={`ONLINE Recovery Screenshot for ${domain.name}`}
-            className="h-28 w-full object-cover object-top transition-transform duration-300 group-hover/shot:scale-[1.02]"
+            className="h-24 w-full object-cover object-top transition-transform duration-300 group-hover/shot:scale-[1.02]"
           />
           <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-gradient-to-t from-slate-950/95 via-slate-950/75 to-transparent px-2.5 py-1.5 text-[10px] text-slate-200">
             <div className="min-w-0">
@@ -712,7 +741,7 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
           <img
             src={outageShotUrl}
             alt={`OFFLINE Screenshot for ${domain.name}`}
-            className="h-28 w-full object-cover object-top transition-transform duration-300 group-hover/shot:scale-[1.02]"
+            className="h-24 w-full object-cover object-top transition-transform duration-300 group-hover/shot:scale-[1.02]"
           />
           <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-gradient-to-t from-slate-950/95 via-slate-950/75 to-transparent px-2.5 py-1.5 text-[10px] text-slate-200">
             <div className="min-w-0">
@@ -809,7 +838,7 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
           <img
             src={fallbackShotUrl}
             alt={`Website snapshot for ${domain.name}`}
-            className="h-28 w-full object-cover object-top transition-transform duration-300 group-hover/shot:scale-[1.02]"
+            className="h-24 w-full object-cover object-top transition-transform duration-300 group-hover/shot:scale-[1.02]"
           />
           <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-gradient-to-t from-slate-950/95 via-slate-950/75 to-transparent px-2.5 py-1.5 text-[10px] text-slate-200">
             <div className="min-w-0">

@@ -12,7 +12,14 @@ body {
 }
 
 .dark body {
-  background-color: #0b1120;
+  background-color: #060b14;
+  background-image:
+    radial-gradient(ellipse 80% 50% at 50% -15%, rgba(16, 185, 129, 0.09), transparent 60%),
+    radial-gradient(ellipse 60% 45% at 85% 10%, rgba(6, 182, 212, 0.08), transparent 55%),
+    linear-gradient(rgba(34, 211, 238, 0.025) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(34, 211, 238, 0.025) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 36px 36px, 36px 36px;
+  background-attachment: fixed;
 }
 
 ::-webkit-scrollbar {

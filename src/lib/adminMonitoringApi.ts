@@ -274,7 +274,7 @@ export function countGrantedFeaturePermissions(
 
 export function sortAdminUsers<
   T extends Partial<Profile> & { is_active_paid?: boolean },
->(rows: T[], mode: AdminUserSortMode = 'paid_first'): T[] {
+>(rows: T[], mode: AdminUserSortMode = 'permission_desc'): T[] {
   return [...rows].sort((a, b) => {
     const aPaid = (typeof a.is_active_paid === 'boolean' ? a.is_active_paid : isActivePaidProfile(a as Profile)) ? 1 : 0;
     const bPaid = (typeof b.is_active_paid === 'boolean' ? b.is_active_paid : isActivePaidProfile(b as Profile)) ? 1 : 0;
@@ -305,6 +305,7 @@ export function sortAdminUsers<
       const bVerAt = b.email_verified_at ?? '';
       if (aVerAt !== bVerAt) return bVerAt.localeCompare(aVerAt);
     } else if (mode === 'paid_first') {
+      if (aAdmin !== bAdmin) return bAdmin - aAdmin;
       if (aPaid !== bPaid) return bPaid - aPaid;
     }
 
@@ -316,7 +317,7 @@ export function sortAdminUsers<
 function sortActivePaidFirst<
   T extends Partial<Profile> & { is_active_paid?: boolean },
 >(rows: T[]): T[] {
-  return sortAdminUsers(rows, 'paid_first');
+  return sortAdminUsers(rows, 'permission_desc');
 }
 
 export async function fetchAdminMonitoringUsers(

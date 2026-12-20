@@ -672,6 +672,19 @@ function Dashboard({
   onDomainCountChange: (count: number) => void;
   alertsLocked?: boolean;
 }) {
+const GUEST_DOMAINS_STORAGE_KEY = 'domainpulses_guest_domains_v1';
+
+function readCachedGuestDomains(): Domain[] {
+  try {
+    const raw = window.localStorage.getItem(GUEST_DOMAINS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as Domain[]) : [];
+  } catch {
+    return [];
+  }
+}
+
   const [domains, setDomains] = useState<Domain[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -769,10 +782,22 @@ function Dashboard({
     return () => window.clearTimeout(timer);
   }, [checkMessage]);
 
+  // Persist guest/free scan data locally so it survives logout & page refresh
+  // until the user creates/signs into an account.
+  useEffect(() => {
+    if (isAuthenticated || loading) return;
+    try {
+      window.localStorage.setItem(GUEST_DOMAINS_STORAGE_KEY, JSON.stringify(domains));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [domains, isAuthenticated, loading]);
+
   const load = useCallback(async () => {
     if (!isAuthenticated) {
-      setDomains([]);
-      onDomainCountChange(0);
+      const cached = readCachedGuestDomains();
+      setDomains(cached);
+      onDomainCountChange(cached.length);
       setLoading(false);
       return;
     }
@@ -1727,9 +1752,13 @@ function Dashboard({
                           }`}
                       />
                       <span className="truncate">{d.name}</span>
-                      {!d.enabled && (
+                      {!d.enabled ? (
                         <span className="ml-auto shrink-0 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-400 ring-1 ring-amber-500/30">
                           Paused
+                        </span>
+                      ) : (
+                        <span className="ml-auto shrink-0 rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-400 ring-1 ring-emerald-500/30">
+                          Monitoring
                         </span>
                       )}
                     </button>
@@ -2048,7 +2077,7 @@ function Dashboard({
             </div>
 
             {/* Filters + search */}
-            <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="mb-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex flex-wrap items-center gap-2">
                 {([
                   { id: 'all', label: 'All' },

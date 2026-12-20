@@ -101,7 +101,7 @@ export function AdminMonitoringTree({ onOpenUser, onOpenDomain }: AdminMonitorin
   const { timeZone } = useApp();
   const [searchDraft, setSearchDraft] = useState('');
   const [filters, setFilters] = useState<AdminTreeFilters>(DEFAULT_FILTERS);
-  const [sortMode, setSortMode] = useState<AdminUserSortMode>('paid_first');
+  const [sortMode, setSortMode] = useState<AdminUserSortMode>('permission_desc');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [loading, setLoading] = useState(true);
@@ -629,13 +629,13 @@ export function AdminMonitoringTree({ onOpenUser, onOpenDomain }: AdminMonitorin
               filters.subscription !== 'all' ||
               filters.domainStatus !== 'all' ||
               filters.monitoringStatus !== 'all' ||
-              sortMode !== 'paid_first') && (
+              sortMode !== 'permission_desc') && (
               <button
                 type="button"
                 onClick={() => {
                   setSearchDraft('');
                   setFilters(DEFAULT_FILTERS);
-                  setSortMode('paid_first');
+                  setSortMode('permission_desc');
                   setPage(1);
                 }}
                 className="rounded-xl px-2.5 py-2 text-xs font-semibold text-primary-600 hover:bg-primary-500/10 dark:text-primary-400"
