@@ -776,8 +776,9 @@ export async function captureScreenshotRaw(
     };
   }
 
-  // 2. Optional Fallback: ScreenshotOne (only when backend enables it and credentials are set)
-  const fallbackAllowed = params.forceAllowFallback ?? (await readFallbackEnabled(admin));
+  // 2. Optional Fallback: ScreenshotOne (also used automatically when self-hosted Playwright is not configured)
+  const fallbackAllowed =
+    params.forceAllowFallback ?? (!env.playwrightConfigured || (await readFallbackEnabled(admin)));
   let s1Error: string | null = null;
   let s1Transient = false;
   let s1QuotaInfo: Record<string, string | null> = {};

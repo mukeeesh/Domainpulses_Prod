@@ -1,8 +1,7 @@
 -- ============================================================
--- Restrict screenshot viewing to active paid accounts & admins
+-- Restrict screenshot viewing to authenticated accounts & admins
 -- ============================================================
--- Monitoring, screenshot capture (via service role), outage/recovery
--- detection, and email alerts remain independent and unaffected.
+-- Unauthenticated / guest lookup visitors cannot access private screenshots.
 
 CREATE OR REPLACE FUNCTION public.has_screenshot_entitlement()
 RETURNS boolean
@@ -18,10 +17,6 @@ AS $$
       FROM public.profiles p
       WHERE p.id = auth.uid()
         AND p.email_verified = true
-        AND p.membership_status = 'PAID'
-        AND p.verified_by_admin = true
-        AND p.paid_until IS NOT NULL
-        AND p.paid_until > now()
     );
 $$;
 

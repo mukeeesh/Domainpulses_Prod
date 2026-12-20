@@ -83,6 +83,14 @@ export function DomainDetail({
   }, [domain.id, domain.alert_email, domain.health_check_url, domain.custom_headers]);
 
   useEffect(() => {
+    if (domain.id.startsWith('guest-')) {
+      setCves([]);
+      setCveRuns([]);
+      setCveError(null);
+      setCveScanResult(null);
+      setCveLoading(false);
+      return;
+    }
     let active = true;
     const p = domain.latest_screenshot_path?.trim();
     if (!p) {
@@ -128,6 +136,14 @@ export function DomainDetail({
   };
 
   useEffect(() => {
+    if (domain.id.startsWith('guest-')) {
+      setCves([]);
+      setCveRuns([]);
+      setCveError(null);
+      setCveScanResult(null);
+      setCveLoading(false);
+      return;
+    }
     let active = true;
     (async () => {
       try {
@@ -175,6 +191,14 @@ export function DomainDetail({
   };
 
   useEffect(() => {
+    if (domain.id.startsWith('guest-')) {
+      setCves([]);
+      setCveRuns([]);
+      setCveError(null);
+      setCveScanResult(null);
+      setCveLoading(false);
+      return;
+    }
     let active = true;
     (async () => {
       try {
@@ -206,6 +230,14 @@ export function DomainDetail({
     /for sale|marketplace|dan\.com|afternic|sedo|hugedomains/i.test(headerIntel?.parked_check?.reason ?? domain.parked_reason ?? '');
 
   useEffect(() => {
+    if (domain.id.startsWith('guest-')) {
+      setCves([]);
+      setCveRuns([]);
+      setCveError(null);
+      setCveScanResult(null);
+      setCveLoading(false);
+      return;
+    }
     let active = true;
     (async () => {
       setLoading(true);
@@ -221,6 +253,14 @@ export function DomainDetail({
   }, [domain.id]);
 
   useEffect(() => {
+    if (domain.id.startsWith('guest-')) {
+      setCves([]);
+      setCveRuns([]);
+      setCveError(null);
+      setCveScanResult(null);
+      setCveLoading(false);
+      return;
+    }
     let active = true;
     (async () => {
       setCveLoading(true);
@@ -245,6 +285,10 @@ export function DomainDetail({
   }, [domain.id]);
 
   const handleCveScan = async () => {
+    if (isGuestDomain) {
+      setCveError('Create an account to scan for CVEs.');
+      return;
+    }
     setCveScanning(true);
     setCveError(null);
     setCveScanResult(null);
@@ -867,8 +911,9 @@ export function DomainDetail({
                 <button
                   type="button"
                   onClick={handleCveScan}
-                  disabled={cveScanning}
-                  className="flex items-center gap-1.5 rounded-lg bg-primary-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-primary-700 disabled:opacity-50"
+                  disabled={cveScanning || isGuestDomain}
+                  title={isGuestDomain ? 'Create an account to scan for CVEs' : undefined}
+                  className="flex items-center gap-1.5 rounded-lg bg-primary-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-primary-700 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {cveScanning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
                   {cveScanning ? 'Scanning NVD & KEV...' : 'Scan for CVEs'}

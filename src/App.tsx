@@ -7,7 +7,7 @@ import {
   Crown, Download, Lock, X,
 } from 'lucide-react';
 import { supabase, type Domain, type DomainIntel } from '@/lib/supabase';
-import { fetchDomains, deleteDomains, removeCachedDomainIntel, toggleDomain, runChecks, runGuestChecks, addDomainsBulk, runBulkDomainLookups, fetchCveFindings, fetchDomainIntelBatch, getCachedDomainIntel, getIncidentScreenshotSignedUrlsBatch, fetchMonitoringIncidents, fetchEmailAlerts, fetchBrandAbuseAlerts, lookupDomainIntel, getEffectiveDomainLimit, userFacingError, type BulkAddResult, type GuestCheckResult } from '@/lib/api';
+import { addDomain, fetchDomains, deleteDomains, removeCachedDomainIntel, toggleDomain, runChecks, runGuestChecks, addDomainsBulk, runBulkDomainLookups, fetchCveFindings, fetchDomainIntelBatch, getCachedDomainIntel, getIncidentScreenshotSignedUrlsBatch, fetchMonitoringIncidents, fetchEmailAlerts, fetchBrandAbuseAlerts, lookupDomainIntel, getEffectiveDomainLimit, userFacingError, type BulkAddResult, type GuestCheckResult } from '@/lib/api';
 import { isEmailAlertsLockedByDomainLimit, MAX_GUEST_OR_UNVERIFIED_DOMAINS } from '@/lib/domainLimit';
 import { isActivePaidProfile, getMembershipBadgeLabel } from '@/lib/membership';
 import { buildCveRows, rowsToCsv, rowsToXlsx, downloadFile } from '@/lib/cveExport';
@@ -261,6 +261,32 @@ function Shell({
     return () => { active = false; };
   }, [isAuthenticated, profile?.id]);
 
+  // If the signed-in user's account was deleted externally, clear the stale session & header menu.
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    let active = true;
+    const verifyAccount = async () => {
+      try {
+        const { data, error } = await supabase.auth.getUser();
+        if (active && (error || !data.user)) {
+          try {
+            window.localStorage.removeItem(GUEST_DOMAINS_STORAGE_KEY);
+          } catch { /* ignore */ }
+          await signOut();
+        }
+      } catch {
+        // Ignore transient network errors
+      }
+    };
+    void verifyAccount();
+    const onFocus = () => { void verifyAccount(); };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [isAuthenticated, signOut]);
+
   useEffect(() => {
     if (!accountOpen) return;
     const onPointerDown = (e: MouseEvent) => {
@@ -298,6 +324,11 @@ function Shell({
 
   const handleSwitchToSignUp = async () => {
     setAccountOpen(false);
+    try {
+      window.localStorage.removeItem(GUEST_DOMAINS_STORAGE_KEY);
+    } catch {
+      // Ignore storage removal errors
+    }
     await signOut();
     setAuthModalMode('signup');
     setAuthModalOpen(true);
@@ -389,7 +420,7 @@ function Shell({
             )}
           </nav>
           <div ref={accountMenuRef} className="relative flex shrink-0 items-center justify-end gap-2">
-            {!isAuthenticated ? (
+            {!isAuthenticated || !profile ? (
               <div className="flex shrink-0 items-center gap-2">
                 <button
                   type="button"
@@ -536,7 +567,15 @@ function Shell({
                       </button>
                     )}
                     <button
-                      onClick={() => { signOut(); window.location.hash = ''; }}
+                      onClick={() => {
+                        try {
+                          window.localStorage.removeItem(GUEST_DOMAINS_STORAGE_KEY);
+                        } catch {
+                          // Ignore storage removal errors
+                        }
+                        signOut();
+                        window.location.hash = '';
+                      }}
                       className="flex w-full items-center gap-2 border-t dark:border-slate-800 border-slate-200 px-3 py-2 text-sm text-error-500 hover:bg-slate-100 dark:hover:bg-slate-800"
                     >
                       <LogOut className="h-3.5 w-3.5" /> Sign out
@@ -557,7 +596,7 @@ function Shell({
             onSwitchToSignUp={handleSwitchToSignUp}
             onDomainCountChange={setDomainCount}
             alertsLocked={alertsLockedByLimit}
-            canViewScreenshots={Boolean(isAuthenticated && (isAdmin || isActivePaid))}
+            canViewScreenshots={Boolean(isAuthenticated)}
           />
         )}
         {route.page === 'alerts' && (
@@ -676,15 +715,49 @@ function Dashboard({
   canViewScreenshots?: boolean;
 }) {
 const GUEST_DOMAINS_STORAGE_KEY = 'domainpulses_guest_domains_v1';
+const GUEST_DOMAINS_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7-day retention for abandoned guest domains
+
+interface GuestDomainsEnvelope {
+  domains: Domain[];
+  savedAt: string;
+}
 
 function readCachedGuestDomains(): Domain[] {
   try {
     const raw = window.localStorage.getItem(GUEST_DOMAINS_STORAGE_KEY);
     if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as Domain[]) : [];
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return (parsed as Domain[]).filter((d) => d && typeof d.name === 'string' && d.name.trim().length > 0);
+    }
+    if (parsed && typeof parsed === 'object' && Array.isArray((parsed as GuestDomainsEnvelope).domains)) {
+      const env = parsed as GuestDomainsEnvelope;
+      const savedMs = Date.parse(env.savedAt);
+      if (Number.isFinite(savedMs) && Date.now() - savedMs > GUEST_DOMAINS_TTL_MS) {
+        window.localStorage.removeItem(GUEST_DOMAINS_STORAGE_KEY);
+        return [];
+      }
+      return env.domains.filter((d) => d && typeof d.name === 'string' && d.name.trim().length > 0);
+    }
+    return [];
   } catch {
     return [];
+  }
+}
+
+function writeCachedGuestDomains(domains: Domain[]): void {
+  try {
+    if (domains.length === 0) {
+      window.localStorage.removeItem(GUEST_DOMAINS_STORAGE_KEY);
+      return;
+    }
+    const envelope: GuestDomainsEnvelope = {
+      domains,
+      savedAt: new Date().toISOString(),
+    };
+    window.localStorage.setItem(GUEST_DOMAINS_STORAGE_KEY, JSON.stringify(envelope));
+  } catch {
+    // Ignore storage quota errors
   }
 }
 
@@ -709,6 +782,21 @@ function readCachedGuestDomains(): Domain[] {
   const [customDateFrom, setCustomDateFrom] = useState('');
   const [customDateTo, setCustomDateTo] = useState('');
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
+  const [resetHiddenIds, setResetHiddenIds] = useState<Set<string>>(() => {
+    try {
+      const raw = window.localStorage.getItem('domainpulses_reset_hidden_ids_v1');
+      if (!raw) return new Set();
+      const parsed: unknown = JSON.parse(raw);
+      return Array.isArray(parsed) ? new Set(parsed.filter((id): id is string => typeof id === 'string')) : new Set();
+    } catch {
+      return new Set();
+    }
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('domainpulses_reset_hidden_ids_v1', JSON.stringify(Array.from(resetHiddenIds)));
+    } catch { /* ignore quota errors */ }
+  }, [resetHiddenIds]);
   const [showBulkRemove, setShowBulkRemove] = useState(false);
   const [bulkRemoving, setBulkRemoving] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -737,6 +825,11 @@ function readCachedGuestDomains(): Domain[] {
   const [bulkToggling, setBulkToggling] = useState(false);
   // Guards against duplicate concurrent scans (toolbar Refresh All Domains / bulk refresh)
   const scanInFlightRef = useRef(false);
+  // Guards against duplicate concurrent guest-domain migrations on auth/OTP completion
+  const guestMigrationInFlightRef = useRef(false);
+  // Tracks domain IDs already auto-dispatched for initial one-time check/screenshot
+  // so unchecked (never-checked) domains are initialized once without duplicate jobs.
+  const autoCheckedIdsRef = useRef<Set<string>>(new Set());
   const { theme, toggleTheme, timeZone, setTimeZoneId, profile } = useApp();
   const effectiveDomainLimit = isAuthenticated ? getEffectiveDomainLimit(profile) : MAX_GUEST_OR_UNVERIFIED_DOMAINS;
   const canExportReports = profile?.role === 'admin' || profile?.can_export_reports !== false;
@@ -785,31 +878,51 @@ function readCachedGuestDomains(): Domain[] {
     return () => window.clearTimeout(timer);
   }, [checkMessage]);
 
-  // Persist guest/free scan data locally so it survives logout & page refresh
-  // until the user creates/signs into an account.
+  // Auto-dismiss error/action-failure banner after 5 seconds
+  useEffect(() => {
+    if (!error) return;
+    const timer = window.setTimeout(() => {
+      setError(null);
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [error]);
+
+  // Persist guest/free scan data locally so it survives navigation to signup/OTP
+  // and page refreshes until OTP verification completes. Never overwrite stored
+  // pending guest domains with an empty list on an unauthenticated mount/refresh.
   useEffect(() => {
     if (isAuthenticated || loading) return;
-    try {
-      window.localStorage.setItem(GUEST_DOMAINS_STORAGE_KEY, JSON.stringify(domains));
-    } catch {
-      // Ignore storage quota errors
+    const guestOnly = domains.filter((d) => d.id.startsWith('guest-'));
+    if (guestOnly.length > 0) {
+      writeCachedGuestDomains(guestOnly);
     }
   }, [domains, isAuthenticated, loading]);
 
   const load = useCallback(async () => {
     if (!isAuthenticated) {
-      const cached = readCachedGuestDomains();
-      setDomains(cached);
-      onDomainCountChange(cached.length);
+      // Do not display cached guest domain cards on an unauthenticated load/refresh,
+      // but keep GUEST_DOMAINS_STORAGE_KEY intact until OTP verification completes
+      // or the user explicitly signs out.
+      setDomains([]);
+      onDomainCountChange(0);
       setLoading(false);
       return;
     }
     setError(null);
     try {
-      const data = await fetchDomains();
+      const loadStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      let data = await fetchDomains();
+
+      // Immediately render existing saved domains before kicking off background
+      // guest-domain migration or intelligence/screenshot prefetches.
       if (data.length > 0) {
-        // Kick off batched intel + signed URL prefetches before mounting cards so
-        // every card shares a single PostgREST query and Storage signing call.
+        setDomains(data);
+        onDomainCountChange(data.length);
+        setLoading(false);
+        if (typeof performance !== 'undefined') {
+          console.debug(`[DP-032] initial domain cards rendered in ${Math.round(performance.now() - loadStart)}ms`);
+        }
+        // Kick off batched intel + signed URL prefetches in parallel
         void fetchDomainIntelBatch(data.map((d) => d.id)).catch(() => { /* cards handle fallback */ });
         const shotPaths = data.flatMap((d) => [
           d.recovery_screenshot_path ?? '',
@@ -820,8 +933,100 @@ function readCachedGuestDomains(): Domain[] {
           void getIncidentScreenshotSignedUrlsBatch(shotPaths).catch(() => { /* cards handle fallback */ });
         }
       }
+
+      // Retain and migrate domains added in guest mode after verified sign-in/OTP.
+      // Never clear pending guest storage before transfer succeeds so partial/network
+      // failures remain safely retryable. Run independent inserts concurrently.
+      const cachedGuest = readCachedGuestDomains();
+      if (cachedGuest.length > 0 && !guestMigrationInFlightRef.current) {
+        guestMigrationInFlightRef.current = true;
+        try {
+          const existingNames = new Set(data.map((d) => d.name.toLowerCase()));
+          const remainingGuest: Domain[] = [];
+          const addedDomains: Domain[] = [];
+
+          const candidates = cachedGuest.filter((guest) => {
+            const target = (guest.url || guest.name || '').trim();
+            const normalizedName = (guest.name || '').trim().toLowerCase().replace(/^www\./, '');
+            if (!target || !normalizedName) return false;
+            return !existingNames.has(normalizedName);
+          });
+
+          const results = await Promise.allSettled(
+            candidates.map(async (guest) => {
+              const target = (guest.url || guest.name || '').trim();
+              const normalizedName = (guest.name || '').trim().toLowerCase().replace(/^www\./, '');
+              // addDomain() enforces authenticated user ownership (supabase.auth.getUser()),
+              // RLS, per-user domain limits, and ALWAYS sets enabled: false (PAUSED).
+              const added = await addDomain(target, guest.alert_email ?? null);
+              return { guest, added, normalizedName };
+            })
+          );
+
+          results.forEach((result, idx) => {
+            const guest = candidates[idx];
+            const normalizedName = (guest.name || '').trim().toLowerCase().replace(/^www\./, '');
+            if (result.status === 'fulfilled') {
+              const { added } = result.value;
+              existingNames.add(added.name.toLowerCase());
+              addedDomains.push(added);
+              // Kick off intel lookup + one-time HTTP/screenshot check concurrently
+              // while keeping scheduled monitoring PAUSED (enabled: false).
+              autoCheckedIdsRef.current.add(added.id);
+              void Promise.allSettled([
+                lookupDomainIntel(added),
+                runChecks(added.id),
+              ]).then(() => {
+                void fetchDomains().then((fresh) => {
+                  setDomains(fresh);
+                  onDomainCountChange(fresh.length);
+                }).catch(() => { /* keep current cards */ });
+              });
+            } else {
+              const migrationErr = result.reason;
+              const errName = migrationErr instanceof Error ? migrationErr.name : '';
+              if (errName === 'DuplicateDomainError') {
+                existingNames.add(normalizedName);
+              } else if (errName === 'DomainLimitReachedError') {
+                // Plan limit reached — do not keep retrying infinitely
+              } else {
+                // Transient/network failure — preserve for safe retry on next load
+                remainingGuest.push(guest);
+              }
+            }
+          });
+
+          writeCachedGuestDomains(remainingGuest);
+
+          if (addedDomains.length > 0) {
+            data = await fetchDomains();
+            void fetchDomainIntelBatch(data.map((d) => d.id)).catch(() => { /* cards handle fallback */ });
+          }
+        } finally {
+          guestMigrationInFlightRef.current = false;
+        }
+      }
+
       setDomains(data);
       onDomainCountChange(data.length);
+
+      // DP-032: Auto-initialize one-time HTTP reachability & screenshot checks for any
+      // saved domains that have never been checked (last_checked_at == null).
+      // Scheduled monitoring remains PAUSED (enabled: false) until explicitly resumed.
+      const uncheckedDomains = data.filter(
+        (d) => !d.last_checked_at && !autoCheckedIdsRef.current.has(d.id)
+      );
+      if (uncheckedDomains.length > 0) {
+        uncheckedDomains.forEach((d) => autoCheckedIdsRef.current.add(d.id));
+        void Promise.allSettled(
+          uncheckedDomains.map((d) => runChecks(d.id))
+        ).then(() => {
+          void fetchDomains().then((fresh) => {
+            setDomains(fresh);
+            onDomainCountChange(fresh.length);
+          }).catch(() => { /* keep current cards */ });
+        });
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load domains');
     } finally {
@@ -1160,7 +1365,17 @@ function readCachedGuestDomains(): Domain[] {
           }
         }),
       );
-      await Promise.allSettled([lookupsPromise, runChecks()]);
+      const checksPromise = Promise.allSettled(
+        targets.map((target) => runChecks(target.id)),
+      );
+      setResetHiddenIds((prev) => {
+        const next = new Set(prev);
+        for (const t of targets) next.add(t.id);
+        return next;
+      });
+      await lookupsPromise;
+      // Do not block the toolbar or monitoring/paused controls waiting for background checks/screenshots.
+      void checksPromise.then(() => load()).catch(() => { /* keep current cards */ });
       if (failures === targets.length) {
         setError(
           `Intel scan failed for all ${targets.length} domain${targets.length === 1 ? '' : 's'}${lastError ? `: ${lastError}` : '.'}`,
@@ -1171,7 +1386,6 @@ function readCachedGuestDomains(): Domain[] {
           `Refreshed ${targets.length} domain${targets.length === 1 ? '' : 's'}${failures > 0 ? ` — ${failures} intel scan${failures === 1 ? '' : 's'} failed` : ''}`,
         );
       }
-      setCheckedIds(new Set());
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Bulk refresh failed');
@@ -1316,7 +1530,7 @@ function readCachedGuestDomains(): Domain[] {
         user_id: null,
         name: domainName,
         url: `https://${domainName}`,
-        enabled: true,
+        enabled: false,
         check_interval_seconds: 1800,
         last_status: null,
         last_response_time_ms: null,
@@ -1765,14 +1979,16 @@ function readCachedGuestDomains(): Domain[] {
                           }`}
                       />
                       <span className="truncate">{d.name}</span>
-                      {!d.enabled ? (
-                        <span className="ml-auto shrink-0 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-400 ring-1 ring-amber-500/30">
-                          Paused
-                        </span>
-                      ) : (
-                        <span className="ml-auto shrink-0 rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-400 ring-1 ring-emerald-500/30">
-                          Monitoring
-                        </span>
+                      {isAuthenticated && !checkedIds.has(d.id) && !resetHiddenIds.has(d.id) && (
+                        !d.enabled ? (
+                          <span className="ml-auto shrink-0 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-400 ring-1 ring-amber-500/30">
+                            Paused
+                          </span>
+                        ) : (
+                          <span className="ml-auto shrink-0 rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-400 ring-1 ring-emerald-500/30">
+                            Monitoring
+                          </span>
+                        )
                       )}
                     </button>
                   ))}
@@ -1994,13 +2210,13 @@ function readCachedGuestDomains(): Domain[] {
                 <button
                   onClick={handleBulkRefresh}
                   disabled={bulkRefreshing || checkedIds.size === 0 || checking}
-                  title="Run a full check and intelligence scan for every selected domain"
+                  title="Run a full check and intelligence scan for selected domains (works for paused domains too)"
                   className="group flex items-center gap-1.5 rounded-lg border border-slate-300/80 bg-white/80 px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-sm backdrop-blur-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-primary-400 hover:bg-primary-50/70 hover:text-primary-700 hover:shadow-md disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:translate-y-0 dark:border-slate-700/80 dark:bg-slate-900/70 dark:text-slate-200 dark:hover:border-primary-500/60 dark:hover:bg-slate-800 dark:hover:text-primary-300"
                 >
                   {bulkRefreshing ? <Loader2 className="h-3.5 w-3.5 animate-spin text-primary-400" /> : <RefreshCw className="h-3.5 w-3.5 transition-transform duration-300 group-hover:rotate-180" />}
                   {bulkRefreshing && bulkProgress
                     ? `Refreshing ${bulkProgress.done}/${bulkProgress.total}...`
-                    : 'Refresh Selected'}
+                    : 'Reset'}
                 </button>
                 <button
                   onClick={handleOpenAddSingle}

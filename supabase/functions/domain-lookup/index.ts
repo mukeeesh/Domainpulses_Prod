@@ -1434,9 +1434,6 @@ function finalizeApiVoidParkedCheck(
   };
 }
 
-const BRAND = "morningstar";
-const BRAND_KEYWORDS = ["morningstar", "morstar", "moriningstar", "morninstar", "morngstar", "morning star"];
-
 interface AbuseCandidate {
   matched_domain: string;
   abuse_type: "typosquatting" | "keyword" | "impersonation" | "homoglyph";
@@ -1462,25 +1459,45 @@ function editDistance(a: string, b: string): number {
   return d[m][n];
 }
 
-function generateCandidates(): string[] {
-  const candidates = [
-    "morningtsar.com",
-    "morninstar.com",
-    "moriningstar.com",
-    "morning-star.com",
-    "morningstar.co",
-    "morningstarcom.com",
-    "morningstar-login.net",
-    "morningstar-login.io",
-    "morningstar-investor.com",
-    "getmorningstar.com",
-    "mymorningstar.io",
-    "morningstaronline.com",
-    "morningstarapp.io",
-    "rnostingstar.com",
-    "rioningstar.com",
-  ];
-  return candidates;
+function generateCandidates(monitoredDomain: string): string[] {
+  const clean = monitoredDomain.toLowerCase().replace(/^www\./, "");
+  const parts = clean.split(".");
+  if (parts.length < 2) return [];
+  const label = parts[0];
+  const tld = parts.slice(1).join(".");
+  if (label.length < 3) return [];
+
+  const set = new Set<string>();
+  const altTlds = ["com", "net", "org", "co", "io"].filter((t) => t !== tld);
+
+  // Alternate TLDs
+  for (const alt of altTlds) set.add(`${label}.${alt}`);
+
+  // Single character transposition (adjacent swap)
+  for (let i = 0; i < label.length - 1; i++) {
+    if (label[i] !== label[i + 1]) {
+      const swapped = label.slice(0, i) + label[i + 1] + label[i] + label.slice(i + 2);
+      set.add(`${swapped}.${tld}`);
+    }
+  }
+
+  // Single character omission (cap to 4 positions to keep probe latency bounded)
+  const step = Math.max(1, Math.floor(label.length / 4));
+  for (let i = 0; i < label.length; i += step) {
+    const omitted = label.slice(0, i) + label.slice(i + 1);
+    if (omitted.length >= 2) set.add(`${omitted}.${tld}`);
+  }
+
+  // Hyphenation and common prefix/suffix impersonation patterns
+  if (label.length >= 5) {
+    const mid = Math.floor(label.length / 2);
+    set.add(`${label.slice(0, mid)}-${label.slice(mid)}.${tld}`);
+  }
+  set.add(`${label}-login.${tld}`);
+  set.add(`get${label}.${tld}`);
+
+  set.delete(clean);
+  return Array.from(set).slice(0, 12);
 }
 
 async function probeDomainLive(hostname: string): Promise<{ live: boolean; title: string | null; snippet: string | null }> {
@@ -1513,44 +1530,17 @@ async function probeDomainLive(hostname: string): Promise<{ live: boolean; title
 
 async function detectBrandAbuse(
   monitoredDomain: string,
-  whois: WhoisInfo,
-  preview: SitePreview,
+  _whois: WhoisInfo,
+  _preview: SitePreview,
 ): Promise<AbuseCandidate[]> {
-  if (isSubdomainOf(monitoredDomain, `${BRAND}.com`) || monitoredDomain === `${BRAND}.com`) return [];
+  const cleanTarget = monitoredDomain.toLowerCase().replace(/^www\./, "");
+  const targetLabel = cleanTarget.split(".")[0];
+  if (!targetLabel || targetLabel.length < 3) return [];
+
   const alerts: AbuseCandidate[] = [];
+  const candidates = generateCandidates(cleanTarget);
+  if (candidates.length === 0) return alerts;
 
-  const label = monitoredDomain.split(".")[0];
-  const distToBrand = editDistance(label, BRAND);
-  const content = `${preview.title ?? ""} ${preview.og_title ?? ""} ${preview.html_snippet ?? ""}`.toLowerCase();
-  const mentionsBrand = BRAND_KEYWORDS.some((kw) => content.includes(kw));
-  if (mentionsBrand && !isSubdomainOf(monitoredDomain, "morningstar.com")) {
-    alerts.push({
-      matched_domain: monitoredDomain,
-      abuse_type: distToBrand <= 4 ? "typosquatting" : "impersonation",
-      risk_severity: distToBrand <= 2 ? "critical" : distToBrand <= 4 ? "high" : "medium",
-      evidence: {
-        keyword: "morningstar",
-        page_title: preview.title,
-        favicon: preview.favicon,
-        og_image: preview.og_image,
-        registrar: whois.registrar,
-        registration_date: whois.registration_date,
-        content_snippet: preview.html_snippet?.slice(0, 300) ?? null,
-        edit_distance: distToBrand,
-        morningstar_referenced: true,
-        logo_reference: preview.favicon ?? preview.og_image,
-        detection_kind: "content_match",
-      },
-    });
-  }
-
-  // Only probe the brand lookalike list when the inspected domain is related to or references the brand.
-  // Skipping 15 unrelated HTTPS probes removes ~3.2s of latency and 75 wasted sockets on bulk lookups.
-  if (!mentionsBrand && distToBrand > 5) {
-    return alerts;
-  }
-
-  const candidates = generateCandidates();
   const probePromise = Promise.all(candidates.map(async (hostname) => ({
     hostname,
     ...(await probeDomainLive(hostname)),
@@ -1564,25 +1554,26 @@ async function detectBrandAbuse(
 
   for (const probe of probes) {
     if (!probe.live) continue;
+    if (probe.hostname === cleanTarget || isSubdomainOf(probe.hostname, cleanTarget)) continue;
+
     const host = probe.hostname.split(".")[0].replace(/-/g, "");
-    const dist = editDistance(host, BRAND);
-    const isKeywordCombo = /morning[-_.]?star/.test(probe.hostname) && probe.hostname !== `${BRAND}.com`;
-    if (dist > 4 && !isKeywordCombo) continue;
+    const dist = editDistance(host, targetLabel);
+    const isKeywordCombo = host.includes(targetLabel) && probe.hostname !== cleanTarget;
+    if (dist > 3 && !isKeywordCombo) continue;
 
     const title = (probe.title ?? "").toLowerCase();
     const snippet = (probe.snippet ?? "").toLowerCase();
-    const pageRefsBrand = BRAND_KEYWORDS.some((kw) => title.includes(kw) || snippet.includes(kw));
+    const pageRefsTarget = title.includes(targetLabel) || snippet.includes(targetLabel);
     const parked = /parked|for sale|domain/i.test(title + snippet);
 
     let abuseType: AbuseCandidate["abuse_type"];
     if (dist <= 2 && !probe.hostname.includes("-")) abuseType = "typosquatting";
-    else if (isKeywordCombo && !probe.hostname.replace(/-/g, "").includes(BRAND)) abuseType = "keyword";
-    else if (pageRefsBrand) abuseType = "impersonation";
+    else if (pageRefsTarget && !parked) abuseType = "impersonation";
     else abuseType = "keyword";
 
     let severity: AbuseCandidate["risk_severity"];
-    if (pageRefsBrand && dist <= 2) severity = "critical";
-    else if (pageRefsBrand || dist <= 2) severity = "high";
+    if (pageRefsTarget && dist <= 2) severity = "critical";
+    else if (pageRefsTarget || dist <= 2) severity = "high";
     else if (dist <= 3 || parked) severity = "medium";
     else severity = "low";
 
@@ -1593,12 +1584,13 @@ async function detectBrandAbuse(
       abuse_type: abuseType,
       risk_severity: severity,
       evidence: {
+        monitored_target: cleanTarget,
         edit_distance: dist,
         page_title: probe.title,
         content_snippet: probe.snippet,
-        morningstar_referenced: pageRefsBrand,
-        keyword: isKeywordCombo ? "morningstar" : null,
-        detection_kind: pageRefsBrand ? "content_and_lookalike" : "lookalike",
+        target_referenced: pageRefsTarget,
+        keyword: isKeywordCombo ? targetLabel : null,
+        detection_kind: pageRefsTarget ? "content_and_lookalike" : "lookalike",
       },
     });
   }
@@ -1844,7 +1836,7 @@ Deno.serve(async (req: Request) => {
     let [{ data: domainRow, error: domainErr }, { data: existingIntelRow }] = await Promise.all([
       supabase
         .from("domains")
-        .select("id, user_id, reputation_badge, alert_email")
+        .select("id, user_id, reputation_badge, alert_email, enabled")
         .eq("id", domainId)
         .maybeSingle(),
       supabase
@@ -1860,7 +1852,7 @@ Deno.serve(async (req: Request) => {
       [{ data: domainRow, error: domainErr }, { data: existingIntelRow }] = await Promise.all([
         supabase
           .from("domains")
-          .select("id, user_id, reputation_badge, alert_email")
+          .select("id, user_id, reputation_badge, alert_email, enabled")
           .eq("id", domainId)
           .maybeSingle(),
         supabase
@@ -1879,7 +1871,7 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: "Domain not found" }, 404);
     }
 
-    const typedDomain = domainRow as { id: string; user_id: string | null; reputation_badge: string | null; alert_email?: string | null };
+    const typedDomain = domainRow as { id: string; user_id: string | null; reputation_badge: string | null; alert_email?: string | null; enabled?: boolean };
     if (!isServiceCaller && typedDomain.user_id !== callerUserId) {
       const { data: profileRow } = await supabase
         .from("profiles")
@@ -2214,8 +2206,19 @@ Deno.serve(async (req: Request) => {
           if (alertError) console.error("Alert insert error:", alertError);
           else {
             abuseAlerts = newAlerts;
+            const subject = `[Brand Abuse] New findings for ${rawDomainName}`;
+
+            // Re-check authoritative monitoring eligibility immediately before dispatch
+            const { data: freshDomain } = await supabase
+              .from("domains")
+              .select("id, user_id, enabled, alert_email")
+              .eq("id", domainId)
+              .maybeSingle();
+            const fd = freshDomain as { id: string; user_id: string | null; enabled?: boolean | null; alert_email?: string | null } | null;
+            const monitoringActive = Boolean(fd && fd.enabled === true && fd.user_id === typedDomain.user_id);
+
             let recipient: string | null = null;
-            let alertsEnabled = true;
+            let alertsEnabled = false;
             if (typedDomain.user_id) {
               const { data: ownerProf } = await supabase
                 .from("profiles")
@@ -2223,24 +2226,38 @@ Deno.serve(async (req: Request) => {
                 .eq("id", typedDomain.user_id)
                 .maybeSingle();
               const p = ownerProf as { alert_email?: string | null; email?: string | null; email_alerts_enabled?: boolean | null } | null;
-              if (p?.email_alerts_enabled === false) alertsEnabled = false;
-              recipient = p?.alert_email?.trim() || typedDomain.alert_email?.trim() || p?.email?.trim() || null;
+              alertsEnabled = p?.email_alerts_enabled === true;
+              recipient = p?.alert_email?.trim() || fd?.alert_email?.trim() || typedDomain.alert_email?.trim() || p?.email?.trim() || null;
             } else {
-              recipient = typedDomain.alert_email?.trim() || null;
+              recipient = fd?.alert_email?.trim() || typedDomain.alert_email?.trim() || null;
             }
-            const subject = `[Brand Abuse] ${newAlerts.length} new finding${newAlerts.length === 1 ? "" : "s"} for ${rawDomainName}`;
-            if (recipient && alertsEnabled) {
+
+            if (!monitoringActive) {
+              await supabase.from("email_alerts").insert({
+                user_id: typedDomain.user_id,
+                domain_id: domainId,
+                domain_name: rawDomainName,
+                alert_type: "brand_abuse",
+                subject,
+                recipient,
+                sent_ok: false,
+                delivery_status: "suppressed",
+                last_attempt_at: nowIso,
+                error: !fd ? "Domain no longer exists." : "Monitoring is paused for this domain.",
+              });
+            } else if (recipient && alertsEnabled) {
               try {
                 const itemsHtml = newAlerts
                   .slice(0, 10)
-                  .map((a) => `<li><strong>${a.matched_domain}</strong> (${a.abuse_type}, ${a.risk_severity})</li>`)
+                  .map((a) => `<li><strong>${a.matched_domain}</strong> — ${a.abuse_type}, ${a.risk_severity}</li>`)
                   .join("");
                 const sendRes = await sendViaResend({
                   to: [recipient],
                   subject,
                   html: `<div style="font-family:sans-serif;max-width:520px;margin:0 auto;padding:24px">
-                      <h2 style="color:#0f172a">Brand abuse alert: ${rawDomainName}</h2>
-                      <p style="color:#334155;font-size:14px">New lookalike or impersonation findings detected in your console:</p>
+                      <h2 style="color:#0f172a">Brand Abuse Alert: ${rawDomainName}</h2>
+                      <p style="color:#334155;font-size:14px"><strong>Monitored target:</strong> ${rawDomainName}</p>
+                      <p style="color:#334155;font-size:14px">New findings associated with this monitored target:</p>
                       <ul style="color:#334155;font-size:13px">${itemsHtml}</ul>
                     </div>`,
                 });

@@ -546,8 +546,8 @@ async function runUserBrandWatchScan(
       const ownerProf = prof as { alert_email?: string | null; email?: string | null; email_alerts_enabled?: boolean | null } | null;
       const recipient = ownerProf?.alert_email?.trim() || ownerProf?.email?.trim() || null;
 
-      if (ownerProf?.email_alerts_enabled === false) {
-        emailResult = { sent: false, error: "Email notifications are disabled in account settings." };
+      if (ownerProf?.email_alerts_enabled !== true) {
+        emailResult = { sent: false, error: "Email notifications are not explicitly enabled in account settings." };
       } else if (!recipient) {
         emailResult = { sent: false, error: "No alert email configured for this account." };
       } else {

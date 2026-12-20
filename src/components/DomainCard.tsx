@@ -31,6 +31,7 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
   const [showRepModal, setShowRepModal] = useState(false);
   const [showScreenshotLockedModal, setShowScreenshotLockedModal] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [shotRefreshing, setShotRefreshing] = useState(false);
   const [checkFailed, setCheckFailed] = useState(false);
   const [intel, setIntel] = useState<DomainIntel | null>(() => getCachedDomainIntel(domain.id) ?? null);
   const [intelLoading, setIntelLoading] = useState(false);
@@ -201,6 +202,32 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
   const openScreenshotLocked = (e: React.MouseEvent) => {
     e.stopPropagation();
     setShowScreenshotLockedModal(true);
+  };
+
+  const handleRefreshScreenshot = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!canViewScreenshots || shotRefreshing) return;
+    setShotRefreshing(true);
+    try {
+      // Run server-side check-domains (works for all authenticated users, not just admins)
+      // to capture and store the screenshot via the configured screenshot provider API.
+      if (onRefresh) {
+        await onRefresh(domain);
+      } else {
+        const shotRes = await captureTestScreenshot({ url: domain.url, format: 'png', fullPage: false });
+        if (shotRes?.ok && shotRes.test_capture?.image_data_url) {
+          const freshUrl = shotRes.test_capture.image_data_url;
+          const nowIso = new Date().toISOString();
+          setFallbackShotUrl(freshUrl);
+          setFallbackShotAt(nowIso);
+          saveShotLocally(freshUrl, nowIso);
+        }
+      }
+    } catch {
+      // Preserve existing screenshot on failure
+    } finally {
+      setShotRefreshing(false);
+    }
   };
 
   const handleRefresh = async (e: React.MouseEvent) => {
@@ -390,7 +417,7 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
               <span className="h-1.5 w-1.5 rounded-full bg-red-400" />
               CHECK FAILED
             </span>
-          ) : !domain.enabled ? (
+          ) : domain.id.startsWith('guest-') || selected ? null : !domain.enabled ? (
             <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-amber-400 ring-1 ring-amber-500/35">
               <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
               PAUSED
@@ -741,6 +768,16 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
               )}
               <button
                 type="button"
+                onClick={handleRefreshScreenshot}
+                disabled={shotRefreshing}
+                title="Refresh screenshot"
+                className="inline-flex items-center gap-1 rounded bg-slate-800/90 px-1.5 py-0.5 text-[10px] font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-2.5 w-2.5 ${shotRefreshing ? 'animate-spin' : ''}`} />
+                Refresh
+              </button>
+              <button
+                type="button"
                 onClick={(e) => {
                   e.stopPropagation();
                   setFullScreenShot({
@@ -824,6 +861,16 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
                   Refresh
                 </button>
               )}
+              <button
+                type="button"
+                onClick={handleRefreshScreenshot}
+                disabled={shotRefreshing}
+                title="Refresh screenshot"
+                className="inline-flex items-center gap-1 rounded bg-slate-800/90 px-1.5 py-0.5 text-[10px] font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-2.5 w-2.5 ${shotRefreshing ? 'animate-spin' : ''}`} />
+                Refresh
+              </button>
               <button
                 type="button"
                 onClick={(e) => {
@@ -931,6 +978,16 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
                   Refresh
                 </button>
               )}
+              <button
+                type="button"
+                onClick={handleRefreshScreenshot}
+                disabled={shotRefreshing}
+                title="Refresh screenshot"
+                className="inline-flex items-center gap-1 rounded bg-slate-800/90 px-1.5 py-0.5 text-[10px] font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-2.5 w-2.5 ${shotRefreshing ? 'animate-spin' : ''}`} />
+                Refresh
+              </button>
               <button
                 type="button"
                 onClick={(e) => {
@@ -1079,8 +1136,12 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
                   <p className="truncate font-mono text-[11px] font-semibold text-slate-900 dark:text-slate-100">
                     {domain.url}
                   </p>
-                  <p className="truncate text-[10px] text-slate-500 dark:text-slate-400">
-                    Awaiting screenshot evidence — live state tracked every 30m
+                  <p className="truncate text-[10px] text-slate-500 dark:text-slate-400" title={domain.latest_screenshot_error ?? undefined}>
+                    {shotRefreshing
+                      ? 'Capturing screenshot via provider API...'
+                      : domain.latest_screenshot_error
+                        ? domain.latest_screenshot_error
+                        : 'Awaiting screenshot evidence — live state tracked every 30m'}
                   </p>
                 </div>
               </div>
@@ -1120,6 +1181,16 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
                 </span>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleRefreshScreenshot}
+                  disabled={shotRefreshing}
+                  title="Capture website screenshot"
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 shadow-sm transition-colors hover:border-primary-400 hover:bg-primary-50 hover:text-primary-700 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800/90 dark:text-slate-200 dark:hover:bg-slate-700"
+                >
+                  <RefreshCw className={`h-2.5 w-2.5 ${shotRefreshing ? 'animate-spin' : ''}`} />
+                  Refresh
+                </button>
                 <a
                   href={domain.url}
                   target="_blank"

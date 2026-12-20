@@ -478,9 +478,10 @@ export async function addDomain(rawUrl: string, alertEmail?: string | null): Pro
     throw new DomainLimitReachedError(currentCount ?? effectiveLimit, name, effectiveLimit);
   }
 
-  const insertPayload: { name: string; url: string; alert_email?: string | null } = {
+  const insertPayload: { name: string; url: string; enabled: boolean; alert_email?: string | null } = {
     name,
     url: parsed.toString(),
+    enabled: false,
   };
   if (normalizedAlertEmail !== null) {
     insertPayload.alert_email = normalizedAlertEmail;
@@ -759,14 +760,22 @@ export async function toggleDomain(id: string, enabled: boolean): Promise<void> 
 }
 
 export async function fetchDomains(): Promise<Domain[]> {
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) return [];
+  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  // Prefer local session lookup to avoid an extra /auth/v1/user round-trip on initial dashboard load.
+  // Supabase RLS enforces auth.uid() = user_id server-side using the verified JWT.
+  const { data: { session } } = await supabase.auth.getSession();
+  const userId = session?.user?.id;
+  if (!userId) return [];
   const { data, error } = await supabase
     .from('domains')
     .select('*')
-    .eq('user_id', user.id)
+    .eq('user_id', userId)
     .order('created_at', { ascending: false });
   if (error) throw error;
+  if (typeof performance !== 'undefined') {
+    const ms = Math.round(performance.now() - t0);
+    console.debug(`[DP-032] fetchDomains: ${data?.length ?? 0} domains in ${ms}ms`);
+  }
   return (data ?? []) as Domain[];
 }
 

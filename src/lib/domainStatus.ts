@@ -247,6 +247,15 @@ export function deriveDomainMonitorPresentation(
   }
 
   if (!domain.enabled) {
+    // Keep monitoring state (PAUSED badge) separate from actual website health color:
+    // HTTP 2xx/3xx → Green (Operational), HTTP 4xx/5xx → Amber (Degraded),
+    // confirmed unreachable → Red (Offline), never checked → Grey (Unknown).
+    const isOkHttp =
+      (code !== null && code >= 200 && code <= 399) ||
+      (code === null && domain.last_status === 'up');
+    const isWarnHttp = code !== null && code >= 400 && code <= 599;
+    const isDown = !isOkHttp && !isWarnHttp && (transportAvailability === 'UNREACHABLE' || domain.last_status === 'down');
+
     return {
       networkStatus,
       transportAvailability,
@@ -256,12 +265,30 @@ export function deriveDomainMonitorPresentation(
       healthStatus,
       label: 'Paused',
       httpLabel,
-      dot: 'bg-slate-500',
-      text: 'text-slate-400',
-      bg: 'bg-slate-500/10',
+      dot: isOkHttp
+        ? 'bg-accent-500'
+        : isWarnHttp
+          ? 'bg-warning-500'
+          : isDown
+            ? 'bg-error-500'
+            : 'bg-slate-500',
+      text: isOkHttp
+        ? 'text-accent-400'
+        : isWarnHttp
+          ? 'text-warning-400'
+          : isDown
+            ? 'text-error-400'
+            : 'text-slate-400',
+      bg: isOkHttp
+        ? 'bg-accent-500/10'
+        : isWarnHttp
+          ? 'bg-warning-500/10'
+          : isDown
+            ? 'bg-error-500/10'
+            : 'bg-slate-500/10',
       healthPillClass: healthPillClass(healthStatus),
-      isHealthy: false,
-      isOffline: false,
+      isHealthy: isOkHttp,
+      isOffline: isDown,
       diagnosticNote: null,
     };
   }

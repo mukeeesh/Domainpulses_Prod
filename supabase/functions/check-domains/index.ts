@@ -1182,13 +1182,22 @@ Deno.serve(async (req: Request) => {
       : null;
 
     const buildQuery = (client: ReturnType<typeof createClient>) => {
+      const targetDomainId =
+        typeof reqBody.domain_id === "string" && reqBody.domain_id.trim()
+          ? reqBody.domain_id.trim()
+          : null;
       let q = client
         .from("domains")
-        .select("id, name, url, alert_email, enabled, user_id, last_status, last_status_code, transport_availability, http_classification, http_status_label, network_status, first_monitored_at, consecutive_failures, failure_threshold, last_success_at, downtime_started_at, health_check_url, custom_headers, latest_screenshot_path")
-        .eq("enabled", true);
+        .select("id, name, url, alert_email, enabled, user_id, last_status, last_status_code, transport_availability, http_classification, http_status_label, network_status, first_monitored_at, consecutive_failures, failure_threshold, last_success_at, downtime_started_at, health_check_url, custom_headers, latest_screenshot_path");
+      // Scheduled batch runs only probe actively monitored domains (enabled = true).
+      // Explicit single-domain requests (domain_id) may run one-time reachability and
+      // screenshot checks on PAUSED domains; alert dispatch remains suppressed at line 528.
+      if (!targetDomainId) {
+        q = q.eq("enabled", true);
+      }
       if (scopedUserId) q = q.eq("user_id", scopedUserId);
-      if (typeof reqBody.domain_id === "string" && reqBody.domain_id.trim()) {
-        q = q.eq("id", reqBody.domain_id.trim());
+      if (targetDomainId) {
+        q = q.eq("id", targetDomainId);
       }
       return q;
     };
@@ -2032,6 +2041,39 @@ Deno.serve(async (req: Request) => {
       }
 
       return result;
+      // Capture a baseline/refresh screenshot for explicit single-domain checks
+      // whenever the domain does not yet have a screenshot stored.
+      if (
+        typeof reqBody.domain_id === "string" &&
+        reqBody.domain_id.trim() &&
+        !domain.latest_screenshot_path &&
+        domain.user_id &&
+        result.transport_availability === "REACHABLE"
+      ) {
+        try {
+          const refreshShot = await captureIncidentScreenshot(adminClient, {
+            domainUrl: domain.url,
+            domainName: domain.name,
+            ownerId: domain.user_id,
+            incidentRef: `SNAP-${domain.id.slice(0, 6).toUpperCase()}`,
+            targetHttpStatus: result.status_code,
+          });
+          if (refreshShot.path) {
+            await adminClient.from("domains").update({
+              latest_screenshot_path: refreshShot.path,
+              latest_screenshot_at: refreshShot.completedAt,
+              latest_screenshot_status: refreshShot.status,
+              latest_screenshot_event: "initial",
+              latest_screenshot_error: refreshShot.error,
+            }).eq("id", domain.id);
+          } else if (refreshShot.error) {
+            await adminClient.from("domains").update({
+              latest_screenshot_status: refreshShot.status,
+              latest_screenshot_error: refreshShot.error,
+            }).eq("id", domain.id);
+          }
+        } catch { /* non-blocking snapshot capture */ }
+      }
     });
 
     await Promise.all(checkPromises);
