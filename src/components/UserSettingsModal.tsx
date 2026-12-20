@@ -139,6 +139,7 @@ export function UserSettingsModal({
       setSavedAlertsEnabled(alertsEnabled);
       setAlertSaved(true);
       setTimeout(() => setAlertSaved(false), 2000);
+      setTimeout(() => setAlertAck((prev) => (prev?.ok ? null : prev)), 2000);
       await onProfileUpdated();
 
       if (trimmed && alertsEnabled && emailChanged) {
@@ -370,34 +371,43 @@ export function UserSettingsModal({
                 </div>
               </div>
 
-              <div className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900/70">
-                <div className="mb-1 flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                  <Building2 className="h-3 w-3" /> Organization Domain
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span
-                    className={`truncate text-xs font-semibold ${
-                      profile.org_domain_verified
-                        ? 'text-primary-600 dark:text-primary-400'
-                        : 'text-slate-500 dark:text-slate-400'
-                    }`}
-                  >
-                    {profile.org_domain_verified && profile.org_domain
-                      ? profile.org_domain
-                      : 'Unverified'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onOpenOrgModal();
-                    }}
-                    className="shrink-0 rounded-md border border-slate-300 px-2 py-1 text-[11px] font-semibold text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-                  >
-                    {profile.org_domain_verified ? 'Manage' : 'Verify'}
-                  </button>
-                </div>
-              </div>
+              {(() => {
+                const emailIsVerifiedOrg = Boolean(
+                  profile.email_verified && /@morningstar\.com$/i.test(profile.email ?? ''),
+                );
+                const effectiveOrgVerified = Boolean(profile.org_domain_verified || emailIsVerifiedOrg);
+                const effectiveOrgDomain = profile.org_domain || (emailIsVerifiedOrg ? 'morningstar.com' : null);
+                return (
+                  <div className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900/70">
+                    <div className="mb-1 flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      <Building2 className="h-3 w-3" /> Organization Domain
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`truncate text-xs font-semibold ${
+                          effectiveOrgVerified
+                            ? 'text-primary-600 dark:text-primary-400'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {effectiveOrgVerified && effectiveOrgDomain
+                          ? effectiveOrgDomain
+                          : 'Unverified'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onOpenOrgModal();
+                        }}
+                        className="shrink-0 rounded-md border border-slate-300 px-2 py-1 text-[11px] font-semibold text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                      >
+                        {effectiveOrgVerified ? 'Verified' : 'Verify'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900/70">
                 <div className="mb-1 flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">

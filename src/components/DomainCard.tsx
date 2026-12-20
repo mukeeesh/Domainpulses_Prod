@@ -744,6 +744,23 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
               )}
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
+              {onRefresh && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (refreshing) return;
+                    setRefreshing(true);
+                    void onRefresh(domain).finally(() => setRefreshing(false));
+                  }}
+                  disabled={refreshing}
+                  className="inline-flex items-center gap-1 rounded bg-slate-800/90 px-1.5 py-0.5 text-[10px] font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+                  title="Refresh live status & snapshot"
+                >
+                  <RefreshCw className={`h-2.5 w-2.5 ${refreshing ? 'animate-spin' : ''}`} />
+                  Refresh
+                </button>
+              )}
               <button
                 type="button"
                 onClick={(e) => {
@@ -1146,6 +1163,22 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
                 </p>
               </div>
               <div className="flex items-center gap-2">
+                {onRefresh && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (refreshing) return;
+                      setRefreshing(true);
+                      void onRefresh(domain).finally(() => setRefreshing(false));
+                    }}
+                    disabled={refreshing}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-semibold text-slate-200 hover:bg-slate-700 hover:text-white disabled:opacity-50"
+                    title="Refresh live status & snapshot"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${refreshing ? 'animate-spin' : ''}`} />
+                    Refresh
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {

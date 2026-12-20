@@ -221,10 +221,10 @@ export function CyberEmptyDashboard({
                 <button
                   type="button"
                   onClick={onSecondaryAction}
-                  className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white/90 px-4 py-2.5 text-sm font-semibold text-slate-700 transition-all hover:-translate-y-0.5 hover:border-accent-500/50 hover:text-accent-700 dark:border-slate-700 dark:bg-slate-900/80 dark:text-slate-200 dark:hover:border-accent-400/50 dark:hover:text-accent-300"
+                  className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-600 via-emerald-500 to-teal-500 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-emerald-600/25 ring-1 ring-white/20 transition-all hover:-translate-y-0.5 hover:shadow-emerald-500/35"
                 >
                   <UserPlus className="h-4 w-4" />
-                  <span>Create Account</span>
+                  <span>Sign Up Free</span>
                 </button>
               )}
             </div>

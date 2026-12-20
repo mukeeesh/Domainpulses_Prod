@@ -25,7 +25,7 @@ import { getHttpStatusBadgeStyle } from '@/lib/domainStatus';
 
 type SectionTab = 'overview' | 'incidents' | 'screenshots' | 'notifications' | 'history';
 type CategoryFilter = 'all' | 'downtime' | 'recovery' | 'additions' | 'threat' | 'ssl' | 'failed';
-type DateFilter = 'all' | '24h' | '7d' | '30d';
+type DateFilter = 'all' | '24h' | '7d' | '30d' | 'custom';
 type DeliveryFilter =
   | 'all'
   | 'pending'
@@ -176,10 +176,26 @@ function formatScreenshotFailureText(err: string | null): string {
   return err;
 }
 
-function matchesDateFilter(iso: string, dateFilter: DateFilter): boolean {
+function matchesDateFilter(
+  iso: string,
+  dateFilter: DateFilter,
+  customFrom?: string,
+  customTo?: string,
+): boolean {
   if (dateFilter === 'all') return true;
   const ms = new Date(iso).getTime();
   if (Number.isNaN(ms)) return true;
+  if (dateFilter === 'custom') {
+    if (customFrom) {
+      const fromMs = new Date(`${customFrom}T00:00:00`).getTime();
+      if (!Number.isNaN(fromMs) && ms < fromMs) return false;
+    }
+    if (customTo) {
+      const toMs = new Date(`${customTo}T23:59:59.999`).getTime();
+      if (!Number.isNaN(toMs) && ms > toMs) return false;
+    }
+    return true;
+  }
   const hours = dateFilter === '24h' ? 24 : dateFilter === '7d' ? 24 * 7 : 24 * 30;
   return Date.now() - ms <= hours * 3600 * 1000;
 }
@@ -259,6 +275,8 @@ export function EmailAlertsDashboard({
   const [sectionTab, setSectionTab] = useState<SectionTab>('overview');
   const [category, setCategory] = useState<CategoryFilter>('all');
   const [dateFilter, setDateFilter] = useState<DateFilter>('all');
+  const [customFrom, setCustomFrom] = useState('');
+  const [customTo, setCustomTo] = useState('');
   const [deliveryFilter, setDeliveryFilter] = useState<DeliveryFilter>('all');
   const [incidentFilter, setIncidentFilter] = useState<'all' | 'OPEN' | 'RESOLVED'>('all');
   const [search, setSearch] = useState('');
@@ -488,7 +506,7 @@ export function EmailAlertsDashboard({
   const filteredAlerts = useMemo(() => {
     return alerts.filter((a) => {
       if (!matchesCategory(a, category)) return false;
-      if (!matchesDateFilter(a.created_at, dateFilter)) return false;
+      if (!matchesDateFilter(a.created_at, dateFilter, customFrom, customTo)) return false;
       const status = getEffectiveDeliveryStatus(a);
       if (deliveryFilter !== 'all' && status !== deliveryFilter) return false;
       if (searchLower) {
@@ -497,12 +515,12 @@ export function EmailAlertsDashboard({
       }
       return true;
     });
-  }, [alerts, category, dateFilter, deliveryFilter, searchLower]);
+  }, [alerts, category, dateFilter, customFrom, customTo, deliveryFilter, searchLower]);
 
   const filteredIncidents = useMemo(() => {
     return incidents.filter((inc) => {
       if (incidentFilter !== 'all' && inc.status !== incidentFilter) return false;
-      if (!matchesDateFilter(inc.detected_at, dateFilter)) return false;
+      if (!matchesDateFilter(inc.detected_at, dateFilter, customFrom, customTo)) return false;
       if (category === 'recovery' && inc.status !== 'RESOLVED') return false;
       if (category === 'downtime' && inc.status !== 'OPEN' && !inc.failure_reason) return false;
       if (searchLower) {
@@ -511,11 +529,11 @@ export function EmailAlertsDashboard({
       }
       return true;
     });
-  }, [incidents, incidentFilter, category, dateFilter, searchLower]);
+  }, [incidents, incidentFilter, category, dateFilter, customFrom, customTo, searchLower]);
 
   const filteredEvents = useMemo(() => {
     return events.filter((ev) => {
-      if (!matchesDateFilter(ev.created_at, dateFilter)) return false;
+      if (!matchesDateFilter(ev.created_at, dateFilter, customFrom, customTo)) return false;
       if (category === 'additions' && !['domain_added', 'domain_duplicate', 'domain_removed'].includes(ev.event_type)) return false;
       if (category === 'downtime' && !['downtime_confirmed', 'check_failed', 'retry_failed', 'repeated_failure', 'screenshot_initiated', 'screenshot_captured', 'screenshot_failed', 'email_queued', 'email_dispatched', 'email_skipped_disabled'].includes(ev.event_type)) return false;
       if (category === 'recovery' && !['recovered', 'recovery_email_dispatched'].includes(ev.event_type)) return false;
@@ -525,7 +543,7 @@ export function EmailAlertsDashboard({
       }
       return true;
     });
-  }, [events, category, dateFilter, searchLower]);
+  }, [events, category, dateFilter, customFrom, customTo, searchLower]);
 
   const openIncidentByRef = (ref?: string | null, id?: string | null) => {
     const match = incidents.find((i) => (id && i.id === id) || (ref && i.incident_ref === ref));
@@ -653,19 +671,19 @@ export function EmailAlertsDashboard({
     rows.length === 0 ? (
       <EmptyBox text="No monitoring incidents recorded for the selected filters." />
     ) : (
-      <div className="overflow-x-auto rounded-2xl border dark:border-slate-800 border-slate-200">
-        <table className="w-full text-left text-sm">
-          <thead className="dark:bg-slate-900 bg-slate-50 text-xs font-semibold uppercase tracking-wide dark:text-slate-400 text-slate-500">
+      <div className="max-h-[60vh] overflow-x-auto overflow-y-auto rounded-2xl border dark:border-slate-800 border-slate-200">
+        <table className="w-full text-left text-xs">
+          <thead className="sticky top-0 z-10 dark:bg-slate-900 bg-slate-50 text-[11px] font-semibold uppercase tracking-wide dark:text-slate-400 text-slate-500">
             <tr>
-              <th className="px-4 py-3">Domain &amp; Ref</th>
-              <th className="px-4 py-3">Transition</th>
-              <th className="px-4 py-3">Prev HTTP</th>
-              <th className="px-4 py-3">Failure Response</th>
-              <th className="px-4 py-3">Started</th>
-              <th className="px-4 py-3">Downtime</th>
-              <th className="px-4 py-3">Screenshot Status</th>
-              <th className="px-4 py-3">Email Status</th>
-              <th className="px-4 py-3 text-right">Details</th>
+              <th className="px-3 py-2.5">Domain &amp; Ref</th>
+              <th className="px-3 py-2.5">Transition</th>
+              <th className="px-3 py-2.5">Prev HTTP</th>
+              <th className="px-3 py-2.5">Failure Response</th>
+              <th className="px-3 py-2.5">Started</th>
+              <th className="px-3 py-2.5">Downtime</th>
+              <th className="px-3 py-2.5">Screenshot Status</th>
+              <th className="px-3 py-2.5">Email Status</th>
+              <th className="px-3 py-2.5 text-right">Details</th>
             </tr>
           </thead>
           <tbody className="divide-y dark:divide-slate-800 divide-slate-200">
@@ -688,7 +706,17 @@ export function EmailAlertsDashboard({
                   <td className="px-4 py-3 text-xs">
                     <div className="font-semibold dark:text-white text-slate-900">{inc.domain_name}</div>
                     <div className="flex items-center gap-1.5">
-                      <span className="font-mono text-[11px] text-primary-400">{inc.incident_ref}</span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openIncidentByRef(inc.incident_ref, inc.id);
+                        }}
+                        className="font-mono text-[11px] text-primary-400 hover:text-primary-300 hover:underline"
+                        title={`Open incident ${inc.incident_ref}`}
+                      >
+                        {inc.incident_ref}
+                      </button>
                       {inc.review_status === 'reclassified' && (
                         <span title={inc.correction_reason ?? undefined} className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
                           Audited
@@ -788,7 +816,17 @@ export function EmailAlertsDashboard({
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <div className="flex items-center gap-2">
-                    <span className="font-mono text-xs font-bold text-primary-400">{inc.incident_ref}</span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openIncidentByRef(inc.incident_ref, inc.id);
+                      }}
+                      className="font-mono text-xs font-bold text-primary-400 hover:text-primary-300 hover:underline"
+                      title={`Open incident ${inc.incident_ref}`}
+                    >
+                      {inc.incident_ref}
+                    </button>
                     <span className="font-semibold dark:text-white text-slate-900">{inc.domain_name}</span>
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] dark:text-slate-400 text-slate-500">
@@ -1337,7 +1375,27 @@ export function EmailAlertsDashboard({
             <option value="24h">Last 24 hours</option>
             <option value="7d">Last 7 days</option>
             <option value="30d">Last 30 days</option>
+            <option value="custom">Custom date</option>
           </select>
+          {dateFilter === 'custom' && (
+            <div className="flex items-center gap-1.5">
+              <input
+                type="date"
+                value={customFrom}
+                onChange={(e) => setCustomFrom(e.target.value)}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-slate-200 outline-none focus:border-primary-500"
+                aria-label="From date"
+              />
+              <span className="text-xs text-slate-500">to</span>
+              <input
+                type="date"
+                value={customTo}
+                onChange={(e) => setCustomTo(e.target.value)}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-slate-200 outline-none focus:border-primary-500"
+                aria-label="To date"
+              />
+            </div>
+          )}
           <select
             aria-label="Delivery status filter"
             value={deliveryFilter}

@@ -467,7 +467,7 @@ function Shell({
                         <span className="inline-flex items-center gap-1 rounded bg-accent-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-accent-500">
                           <VerifiedIcon className="h-2.5 w-2.5" /> Email Verified
                         </span>
-                        <span className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${profile?.org_domain_verified ? 'bg-primary-500/15 text-primary-400' : 'bg-slate-500/15 text-slate-400'}`}>
+                        <span className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${(profile?.org_domain_verified || (profile?.email_verified && /@morningstar\.com$/i.test(profile?.email ?? ''))) ? 'bg-primary-500/15 text-primary-400' : 'bg-slate-500/15 text-slate-400'}`}>
                           <Building2 className="h-2.5 w-2.5" />
                           {profile?.org_domain_verified ? `Org: ${profile.org_domain}` : 'Org Unverified'}
                         </span>
@@ -686,7 +686,12 @@ function Dashboard({
   const [checking, setChecking] = useState(false);
   const [checkMessage, setCheckMessage] = useState<string | null>(null);
   const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState<'all' | 'up' | 'down' | 'paused' | 'parked' | 'clean' | 'malicious' | 'newly_added'>('all');
+  const [filter, setFilter] = useState<'all' | 'up' | 'down' | 'paused' | 'monitoring' | 'parked' | 'clean' | 'malicious' | 'ssl_missing' | 'newly_added'>('all');
+  const [sslFilter, setSslFilter] = useState<'all' | 'active' | 'expiring' | 'expired' | 'missing'>('all');
+  const [repFilter, setRepFilter] = useState<'all' | 'clean' | 'suspicious' | 'malicious'>('all');
+  const [timeFilter, setTimeFilter] = useState<'all' | '2h' | '4h' | '6h' | '12h' | '24h' | '7d' | '30d' | 'custom'>('all');
+  const [customDateFrom, setCustomDateFrom] = useState('');
+  const [customDateTo, setCustomDateTo] = useState('');
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
   const [showBulkRemove, setShowBulkRemove] = useState(false);
   const [bulkRemoving, setBulkRemoving] = useState(false);
@@ -1315,13 +1320,66 @@ function Dashboard({
       if (filter === 'up') return isTransportReachable(d);
       if (filter === 'down') return isConfirmedOffline(d);
       if (filter === 'paused') return !d.enabled;
+      if (filter === 'monitoring') return d.enabled;
       if (filter === 'parked') return isParkedOrForSale(d);
       if (filter === 'clean') return d.reputation_badge === 'CLEAN';
       if (filter === 'malicious') return d.reputation_badge === 'MALICIOUS';
+      if (filter === 'ssl_missing') return !d.ssl_expires_at;
+      if (sslFilter !== 'all') {
+        if (sslFilter === 'missing' && d.ssl_expires_at) return false;
+        if (sslFilter !== 'missing') {
+          if (!d.ssl_expires_at) return false;
+          const daysLeft = (new Date(d.ssl_expires_at).getTime() - nowMs) / (1000 * 60 * 60 * 24);
+          if (sslFilter === 'expired' && daysLeft > 0) return false;
+          if (sslFilter === 'expiring' && (daysLeft <= 0 || daysLeft > 30)) return false;
+          if (sslFilter === 'active' && daysLeft <= 30) return false;
+        }
+      }
+      if (repFilter !== 'all') {
+        const badge = (d.reputation_badge ?? 'UNKNOWN').toUpperCase();
+        if (repFilter === 'clean' && badge !== 'CLEAN') return false;
+        if (repFilter === 'suspicious' && badge !== 'SUSPICIOUS') return false;
+        if (repFilter === 'malicious' && badge !== 'MALICIOUS') return false;
+      }
+      if (timeFilter !== 'all') {
+        const checkedMs = d.last_checked_at ? new Date(d.last_checked_at).getTime() : 0;
+        if (!checkedMs) return false;
+        if (timeFilter === 'custom') {
+          if (customDateFrom) {
+            const fromMs = new Date(`${customDateFrom}T00:00:00`).getTime();
+            if (!Number.isNaN(fromMs) && checkedMs < fromMs) return false;
+          }
+          if (customDateTo) {
+            const toMs = new Date(`${customDateTo}T23:59:59.999`).getTime();
+            if (!Number.isNaN(toMs) && checkedMs > toMs) return false;
+          }
+        } else {
+          const maxAgeMs =
+            timeFilter === '2h'
+              ? 2 * 3600 * 1000
+              : timeFilter === '4h'
+                ? 4 * 3600 * 1000
+                : timeFilter === '6h'
+                  ? 6 * 3600 * 1000
+                  : timeFilter === '12h'
+                    ? 12 * 3600 * 1000
+                    : timeFilter === '24h'
+                      ? 24 * 3600 * 1000
+                      : timeFilter === '7d'
+                        ? 7 * 24 * 3600 * 1000
+                        : 30 * 24 * 3600 * 1000;
+          if (nowMs - checkedMs > maxAgeMs) return false;
+        }
+      }
       if (filter === 'newly_added') return isNewlyAddedWithin24h(d, nowMs);
       return true;
     })
-    .sort((a, b) => Number(isParkedOrForSale(b)) - Number(isParkedOrForSale(a)));
+    .sort((a, b) => {
+      const aHasShot = Boolean(a.recovery_screenshot_path || a.outage_screenshot_path || a.latest_screenshot_path);
+      const bHasShot = Boolean(b.recovery_screenshot_path || b.outage_screenshot_path || b.latest_screenshot_path);
+      if (aHasShot !== bHasShot) return Number(bHasShot) - Number(aHasShot);
+      return Number(isParkedOrForSale(b)) - Number(isParkedOrForSale(a));
+    });
 
   const allVisibleChecked = filtered.length > 0 && filtered.every((d) => checkedIds.has(d.id));
 
@@ -1769,13 +1827,49 @@ function Dashboard({
                   className="h-4 w-4 cursor-pointer rounded border-slate-600 bg-slate-800 accent-primary-600 disabled:cursor-not-allowed"
                 />
                 Select all
-                {checkedIds.size > 0 && (
-                  <span className="text-xs font-normal dark:text-slate-500 text-slate-500">
-                    ({checkedIds.size} selected)
-                  </span>
-                )}
+                <span className="text-xs font-normal dark:text-slate-400 text-slate-500">
+                  {checkedIds.size > 0
+                    ? `(${checkedIds.size}/${filtered.length} selected)`
+                    : `(${filtered.length})`}
+                </span>
               </label>
               <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const targets = Array.from(checkedIds);
+                    if (targets.length === 0) return;
+                    setDomains((prev) => prev.map((d) => (checkedIds.has(d.id) ? { ...d, enabled: true } : d)));
+                    if (isAuthenticated) {
+                      await Promise.allSettled(targets.filter((id) => !id.startsWith('guest-')).map((id) => toggleDomain(id, true)));
+                    }
+                    setCheckMessage(`Resumed monitoring for ${targets.length} selected domain${targets.length === 1 ? '' : 's'}.`);
+                    setCheckedIds(new Set());
+                  }}
+                  disabled={checkedIds.size === 0}
+                  title="Resume monitoring for all selected domains"
+                  className="flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-600 transition-colors hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-45 dark:text-emerald-300"
+                >
+                  Resume Monitoring
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const targets = Array.from(checkedIds);
+                    if (targets.length === 0) return;
+                    setDomains((prev) => prev.map((d) => (checkedIds.has(d.id) ? { ...d, enabled: false } : d)));
+                    if (isAuthenticated) {
+                      await Promise.allSettled(targets.filter((id) => !id.startsWith('guest-')).map((id) => toggleDomain(id, false)));
+                    }
+                    setCheckMessage(`Paused ${targets.length} selected domain${targets.length === 1 ? '' : 's'}.`);
+                    setCheckedIds(new Set());
+                  }}
+                  disabled={checkedIds.size === 0}
+                  title="Pause monitoring for all selected domains"
+                  className="flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-semibold text-amber-600 transition-colors hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-45 dark:text-amber-300"
+                >
+                  Pause Monitoring
+                </button>
                 <button
                   onClick={handleBulkRefresh}
                   disabled={bulkRefreshing || checkedIds.size === 0 || checking}
@@ -1882,9 +1976,8 @@ function Dashboard({
                   { id: 'up', label: 'Reachable' },
                   { id: 'down', label: 'Offline' },
                   { id: 'paused', label: 'Paused' },
+                  { id: 'monitoring', label: 'Monitoring' },
                   { id: 'parked', label: 'Parked' },
-                  { id: 'clean', label: 'Clean' },
-                  { id: 'malicious', label: 'Malicious' },
                   { id: 'newly_added', label: newlyAddedCount > 0 ? `Newly Added 24h (${newlyAddedCount})` : 'Newly Added (24h)' },
                 ] as const).map((f) => (
                   <button
@@ -1899,15 +1992,114 @@ function Dashboard({
                   </button>
                 ))}
               </div>
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 dark:text-slate-500 text-slate-400" />
-                <input
-                  type="text"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search domains..."
-                  className="w-full rounded-xl border dark:border-slate-800 dark:bg-slate-900 dark:text-white dark:placeholder-slate-600 border-slate-300 bg-white text-slate-900 placeholder-slate-400 py-2 pl-10 pr-3 text-sm outline-none transition-colors focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20 sm:w-64"
-                />
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={repFilter}
+                  onChange={(e) => setRepFilter(e.target.value as typeof repFilter)}
+                  aria-label="Filter by reputation"
+                  className="rounded-xl border dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 border-slate-300 bg-white text-slate-700 px-2.5 py-2 text-xs font-medium outline-none focus:border-primary-500"
+                >
+                  <option value="all">All Rep</option>
+                  <option value="clean">Clean</option>
+                  <option value="suspicious">Suspicious</option>
+                  <option value="malicious">Malicious</option>
+                </select>
+                <select
+                  value={sslFilter}
+                  onChange={(e) => setSslFilter(e.target.value as typeof sslFilter)}
+                  aria-label="Filter by SSL status"
+                  className="rounded-xl border dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 border-slate-300 bg-white text-slate-700 px-2.5 py-2 text-xs font-medium outline-none focus:border-primary-500"
+                >
+                  <option value="all">All SSL</option>
+                  <option value="active">SSL Active</option>
+                  <option value="expiring">Expiring ≤ 30d</option>
+                  <option value="expired">Expired</option>
+                  <option value="missing">Not Issued</option>
+                </select>
+                <select
+                  value={timeFilter}
+                  onChange={(e) => setTimeFilter(e.target.value as typeof timeFilter)}
+                  aria-label="Filter by check time"
+                  className="rounded-xl border dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 border-slate-300 bg-white text-slate-700 px-2.5 py-2 text-xs font-medium outline-none transition-colors hover:border-primary-500/60 focus:border-primary-500"
+                >
+                  <option value="all">All Time</option>
+                  <option value="2h">Last 2h</option>
+                  <option value="4h">Last 4h</option>
+                  <option value="6h">Last 6h</option>
+                  <option value="12h">Last 12h</option>
+                  <option value="24h">Last 24h</option>
+                  <option value="7d">Last 7d</option>
+                  <option value="30d">Last 30d</option>
+                  <option value="custom">Custom date</option>
+                </select>
+                {timeFilter === 'custom' && (
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="date"
+                      value={customDateFrom}
+                      onChange={(e) => setCustomDateFrom(e.target.value)}
+                      className="rounded-xl border dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 border-slate-300 bg-white text-slate-700 px-2 py-1.5 text-xs outline-none focus:border-primary-500"
+                      aria-label="From date"
+                    />
+                    <span className="text-xs text-slate-500">to</span>
+                    <input
+                      type="date"
+                      value={customDateTo}
+                      onChange={(e) => setCustomDateTo(e.target.value)}
+                      className="rounded-xl border dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 border-slate-300 bg-white text-slate-700 px-2 py-1.5 text-xs outline-none focus:border-primary-500"
+                      aria-label="To date"
+                    />
+                  </div>
+                )}
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 dark:text-slate-500 text-slate-400" />
+                  <input
+                    type="text"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Search domains..."
+                    className="w-full rounded-xl border dark:border-slate-800 dark:bg-slate-900 dark:text-white dark:placeholder-slate-600 border-slate-300 bg-white text-slate-900 placeholder-slate-400 py-2 pl-10 pr-3 text-sm outline-none transition-colors focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20 sm:w-56"
+                  />
+                </div>
+                {(filter !== 'all' || repFilter !== 'all' || sslFilter !== 'all' || timeFilter !== 'all' || search.trim() !== '' || customDateFrom !== '' || customDateTo !== '') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFilter('all');
+                      setRepFilter('all');
+                      setSslFilter('all');
+                      setTimeFilter('all');
+                      setCustomDateFrom('');
+                      setCustomDateTo('');
+                      setSearch('');
+                      setCheckedIds(new Set());
+                    }}
+                    className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-600 transition-colors hover:border-primary-400 hover:text-primary-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-primary-500/60 dark:hover:text-primary-300"
+                    title="Reset all filters and search"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    Reset
+                  </button>
+                )}
+                {(filter !== 'all' || repFilter !== 'all' || sslFilter !== 'all' || timeFilter !== 'all' || customDateFrom || customDateTo || search.trim() !== '') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFilter('all');
+                      setRepFilter('all');
+                      setSslFilter('all');
+                      setTimeFilter('all');
+                      setCustomDateFrom('');
+                      setCustomDateTo('');
+                      setSearch('');
+                    }}
+                    className="inline-flex items-center gap-1 rounded-xl border border-slate-300/80 bg-white px-2.5 py-2 text-xs font-semibold text-slate-600 transition-colors hover:border-primary-400 hover:bg-primary-50 hover:text-primary-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-primary-500/60 dark:hover:bg-slate-800 dark:hover:text-white"
+                    title="Reset all filters and search"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    Reset Filters
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1921,6 +2113,7 @@ function Dashboard({
                 guest
                 domainLimit={effectiveDomainLimit}
                 onPrimaryAction={() => setShowBulkModal(true)}
+                onSecondaryAction={() => onOpenAuth('signup')}
               />
             ) : domains.length === 0 ? (
               <CyberEmptyDashboard

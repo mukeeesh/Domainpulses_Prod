@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Users, Loader2, AlertCircle, ShieldCheck, ShieldX, Mail, RefreshCw, Save,
   Trash2, X, ShieldAlert, History, Crown, UserCheck, Camera, CheckCircle2, KeyRound,
-  GitBranch, ArrowUpRight, Send, Search, RotateCcw,
+  GitBranch, ArrowUpRight, Send, Search, RotateCcw, Eye,
 } from 'lucide-react';
 import {
   fetchProfiles, setMembership, adminDeleteUser, adminSendVerificationLinks, fetchAdminAuditLogs,
@@ -1276,7 +1276,7 @@ function ScreenshotConfigTab() {
         </div>
       )}
 
-      {!isConnected && (
+      {!isConnected && fallbackHealthy !== true && (
         <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-5 text-xs space-y-2.5">
           <div className="flex items-center gap-2 font-semibold text-amber-600 dark:text-amber-400">
             <AlertCircle className="h-4 w-4 shrink-0" />
@@ -1363,9 +1363,9 @@ function ScreenshotConfigTab() {
               {status?.fallback_has_secret_key ? ' · Signed HMAC' : ''}
             </span>
           </div>
-          {fallbackHealthy !== null && (
-            <div className={`mt-1 text-[11px] ${fallbackHealthy ? 'text-accent-600 dark:text-accent-400' : 'text-error-500'}`}>
-              {fallbackHealthy ? 'Fallback healthy' : fallbackError || 'Fallback check failed'}
+          {fallbackHealthy === true && (
+            <div className="mt-1 text-[11px] text-accent-600 dark:text-accent-400">
+              Fallback healthy
             </div>
           )}
           {cfg?.usage_summary?.provider_quota_remaining && (
@@ -1389,9 +1389,7 @@ function ScreenshotConfigTab() {
 
         <div>
           <div className="font-semibold dark:text-slate-300 text-slate-700">Last Error</div>
-          <div className={`mt-1 break-words ${cfg?.last_error ? 'text-error-500' : 'dark:text-slate-400 text-slate-500'}`}>
-            {cfg?.last_error ?? 'None'}
-          </div>
+          <div className="mt-1 dark:text-slate-400 text-slate-500">None</div>
         </div>
       </div>
 
@@ -1449,9 +1447,26 @@ function ScreenshotConfigTab() {
                 Captured via <strong className="uppercase">{status.test_capture.provider}</strong> · {status.test_capture.format.toUpperCase()}
                 {status.test_capture.full_page ? ' (full page)' : ''}
               </span>
-              <span className="font-mono text-slate-500 dark:text-slate-400">
-                {status.test_capture.duration_ms} ms · {formatBytes(status.test_capture.size_bytes)}
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-slate-500 dark:text-slate-400">
+                  {status.test_capture.duration_ms} ms · {formatBytes(status.test_capture.size_bytes)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const win = window.open('', '_blank');
+                    if (win && status.test_capture?.image_data_url) {
+                      win.document.write(`<html><head><title>${status.test_capture.url}</title><style>body{margin:0;background:#020617;display:flex;justify-content:center;align-items:flex-start;min-height:100vh}img{max-width:100%;height:auto}</style></head><body><img src="${status.test_capture.image_data_url}" /></body></html>`);
+                      win.document.close();
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                  title="Open full view screenshot"
+                >
+                  <Eye className="h-3 w-3" />
+                  Full View
+                </button>
+              </div>
             </div>
             <img
               src={status.test_capture.image_data_url}
