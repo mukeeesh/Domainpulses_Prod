@@ -76,3 +76,16 @@ __pycache__/
 /Api keys.txt
 
 /Api keys.txt
+
+/Api keys.txt
+.env
+.env.*
+!.env.example
+node_modules/
+dist/
+__pycache__/
+
+/Api keys.txt
+.env
+.env.*
+!.env.example
