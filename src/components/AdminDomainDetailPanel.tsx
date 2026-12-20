@@ -37,6 +37,7 @@ import {
   formatTimestampShort,
 } from '@/lib/format';
 import { useApp } from '@/lib/theme';
+import { captureTestScreenshot } from '@/lib/api';
 import { ReputationBadgeBadge } from '@/components/ReputationBadge';
 import { FullScreenScreenshotModal } from '@/components/FullScreenScreenshotModal';
 
@@ -57,6 +58,8 @@ export function AdminDomainDetailPanel({
     label: string;
     timestamp: string | null;
   } | null>(null);
+  const [liveShot, setLiveShot] = useState<{ url: string; at: string } | null>(null);
+  const [capturingLive, setCapturingLive] = useState(false);
 
   const { domain, customHeaderKeys, checks, intel, incidents, transitions, emailAlerts, screenshots } = data;
 
@@ -306,11 +309,56 @@ export function AdminDomainDetailPanel({
 
       {/* Screenshot Evidence */}
       <section className="rounded-xl border dark:border-slate-800 dark:bg-slate-950/40 border-slate-200 bg-white p-4">
-        <h4 className="mb-2.5 flex items-center gap-1.5 text-xs font-semibold dark:text-slate-200 text-slate-800">
-          <Camera className="h-3.5 w-3.5 text-primary-500" />
-          Screenshot Evidence ({shotEntries.length})
-        </h4>
-        {shotEntries.length === 0 ? (
+        <div className="mb-2.5 flex items-center justify-between gap-2">
+          <h4 className="flex items-center gap-1.5 text-xs font-semibold dark:text-slate-200 text-slate-800">
+            <Camera className="h-3.5 w-3.5 text-primary-500" />
+            Screenshot Evidence ({shotEntries.length + (liveShot ? 1 : 0)})
+          </h4>
+          <button
+            type="button"
+            disabled={capturingLive}
+            onClick={async () => {
+              setCapturingLive(true);
+              try {
+                const res = await captureTestScreenshot({ url: domain.url, format: 'png', full_page: false });
+                if (res?.ok && res.test_capture?.image_data_url) {
+                  setLiveShot({ url: res.test_capture.image_data_url, at: new Date().toISOString() });
+                }
+              } finally {
+                setCapturingLive(false);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-primary-500/40 bg-primary-500/10 px-2.5 py-1 text-[11px] font-semibold text-primary-500 transition-colors hover:bg-primary-500/20 disabled:opacity-50"
+          >
+            <Camera className="h-3 w-3" />
+            {capturingLive ? 'Capturing...' : 'Capture Live Screenshot'}
+          </button>
+        </div>
+        {liveShot && (
+          <div className="mb-3 overflow-hidden rounded-xl border border-emerald-500/40 bg-slate-950/60">
+            <img
+              src={liveShot.url}
+              alt={`Live screenshot for ${domain.name}`}
+              className="h-44 w-full object-cover object-top"
+            />
+            <div className="flex items-center justify-between gap-2 px-3 py-2 text-[11px] dark:bg-slate-900 bg-white">
+              <div>
+                <p className="font-semibold text-emerald-500">Live Screenshot</p>
+                <p className="font-mono text-[10px] dark:text-slate-400 text-slate-500">
+                  {formatTimestampShort(liveShot.at, timeZone)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFullShot({ url: liveShot.url, label: 'Live Screenshot', timestamp: liveShot.at })}
+                className="rounded-md border border-slate-300 px-2 py-0.5 text-[10px] font-semibold dark:border-slate-700 dark:text-slate-200 hover:bg-slate-800"
+              >
+                Full View
+              </button>
+            </div>
+          </div>
+        )}
+        {shotEntries.length === 0 && !liveShot ? (
           <p className="text-xs dark:text-slate-500 text-slate-400">
             No screenshots stored for this domain.
             {domain.latest_screenshot_error ? ` Last error: ${domain.latest_screenshot_error}` : ''}

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { MoreVertical, Clock, Zap, ShieldCheck, ExternalLink, Building2, Calendar, ShieldAlert, ChevronDown, ChevronUp, Loader2, RefreshCw, ShieldOff, X, Tag, AlertTriangle, Camera, Eye, Wifi, WifiOff } from 'lucide-react';
 import type { Domain, DomainIntel } from '@/lib/supabase';
-import { fetchDomainIntel, getCachedDomainIntel, getCachedSignedUrl, getIncidentScreenshotSignedUrl, lookupDomainIntel } from '@/lib/api';
+import { fetchDomainIntel, getCachedDomainIntel, getCachedSignedUrl, getIncidentScreenshotSignedUrl, lookupDomainIntel, captureTestScreenshot } from '@/lib/api';
 import { formatRelativeTime, formatResponseTime, formatTimestampShort } from '@/lib/format';
 import { deriveSslDisplayState } from '@/lib/sslDisplay';
 import { deriveDomainMonitorPresentation, getHttpStatusBadgeStyle } from '@/lib/domainStatus';
@@ -43,6 +43,7 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
       ? getCachedSignedUrl(domain.latest_screenshot_path)
       : null,
   );
+  const [fallbackShotAt, setFallbackShotAt] = useState<string | null>(null);
   const [previewShot, setPreviewShot] = useState<{
     url: string;
     label: string;
@@ -219,6 +220,15 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
               <h3 className="break-words font-semibold leading-snug text-white" title={domain.name}>{domain.name}</h3>
+              {!domain.enabled ? (
+                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-amber-400 ring-1 ring-amber-500/35">
+                  Paused
+                </span>
+              ) : (
+                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium tracking-wide text-emerald-400 ring-1 ring-emerald-500/25">
+                  Monitoring
+                </span>
+              )}
               {domain.id.startsWith('guest-') ? (
                 domain.reputation_badge === 'CLEAN' || domain.reputation_badge === 'MALICIOUS' || domain.reputation_badge === 'SUSPICIOUS' ? (
                   <button
@@ -613,6 +623,37 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
               )}
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
+              {onRefresh && (
+                <button
+                  type="button"
+                  onClick={async (e) => {
+                    e.stopPropagation();
+                    if (refreshing) return;
+                    setRefreshing(true);
+                    try {
+                      const res = await captureTestScreenshot({ url: domain.url, format: 'png', full_page: false });
+                      if (res?.ok && res.test_capture?.image_data_url) {
+                        const freshUrl = res.test_capture.image_data_url;
+                        const nowIso = new Date().toISOString();
+                        setOutageShotUrl(freshUrl);
+                        setFallbackShotUrl(freshUrl);
+                        setFallbackShotAt(nowIso);
+                      }
+                    } catch {
+                      // Fall back to regular refresh
+                    } finally {
+                      await onRefresh(domain).catch(() => {});
+                      setRefreshing(false);
+                    }
+                  }}
+                  disabled={refreshing}
+                  className="inline-flex items-center gap-1 rounded bg-slate-800/90 px-1.5 py-0.5 text-[10px] font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+                  title="Capture fresh live screenshot"
+                >
+                  <RefreshCw className={`h-2.5 w-2.5 ${refreshing ? 'animate-spin' : ''}`} />
+                  Refresh
+                </button>
+              )}
               <button
                 type="button"
                 onClick={(e) => {
@@ -667,6 +708,37 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
               )}
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
+              {onRefresh && (
+                <button
+                  type="button"
+                  onClick={async (e) => {
+                    e.stopPropagation();
+                    if (refreshing) return;
+                    setRefreshing(true);
+                    try {
+                      const res = await captureTestScreenshot({ url: domain.url, format: 'png', full_page: false });
+                      if (res?.ok && res.test_capture?.image_data_url) {
+                        const freshUrl = res.test_capture.image_data_url;
+                        const nowIso = new Date().toISOString();
+                        setOutageShotUrl(freshUrl);
+                        setFallbackShotUrl(freshUrl);
+                        setFallbackShotAt(nowIso);
+                      }
+                    } catch {
+                      // Fall back to regular refresh
+                    } finally {
+                      await onRefresh(domain).catch(() => {});
+                      setRefreshing(false);
+                    }
+                  }}
+                  disabled={refreshing}
+                  className="inline-flex items-center gap-1 rounded bg-slate-800/90 px-1.5 py-0.5 text-[10px] font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+                  title="Capture fresh live screenshot"
+                >
+                  <RefreshCw className={`h-2.5 w-2.5 ${refreshing ? 'animate-spin' : ''}`} />
+                  Refresh
+                </button>
+              )}
               <button
                 type="button"
                 onClick={(e) => {
@@ -737,9 +809,9 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
                   ? 'OFFLINE Screenshot'
                   : 'Website Snapshot'}
               </span>
-              {domain.latest_screenshot_at && (
+              {(fallbackShotAt ?? domain.latest_screenshot_at) && (
                 <span className="block truncate font-mono text-[9px] text-slate-400">
-                  {formatTimestampShort(domain.latest_screenshot_at, timeZone)}
+                  {formatTimestampShort((fallbackShotAt ?? domain.latest_screenshot_at)!, timeZone)}
                 </span>
               )}
             </div>
@@ -747,11 +819,24 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
               {onRefresh && (
                 <button
                   type="button"
-                  onClick={(e) => {
+                  onClick={async (e) => {
                     e.stopPropagation();
                     if (refreshing) return;
                     setRefreshing(true);
-                    void onRefresh(domain).finally(() => setRefreshing(false));
+                    try {
+                      const res = await captureTestScreenshot({ url: domain.url, format: 'png', full_page: false });
+                      if (res?.ok && res.test_capture?.image_data_url) {
+                        const freshUrl = res.test_capture.image_data_url;
+                        const nowIso = new Date().toISOString();
+                        setFallbackShotUrl(freshUrl);
+                        setFallbackShotAt(nowIso);
+                      }
+                    } catch {
+                      // Fall back to regular refresh
+                    } finally {
+                      await onRefresh(domain).catch(() => {});
+                      setRefreshing(false);
+                    }
                   }}
                   disabled={refreshing}
                   className="inline-flex items-center gap-1 rounded bg-slate-800/90 px-1.5 py-0.5 text-[10px] font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-50"
@@ -773,7 +858,7 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
                         : domain.latest_screenshot_event === 'offline'
                         ? 'OFFLINE Incident Screenshot'
                         : 'Website Snapshot',
-                    timestamp: domain.latest_screenshot_at ?? null,
+                    timestamp: fallbackShotAt ?? domain.latest_screenshot_at ?? null,
                   });
                 }}
                 className="inline-flex items-center gap-1 rounded bg-slate-800/90 px-1.5 py-0.5 text-[10px] font-semibold text-slate-200 hover:bg-slate-700"
@@ -1166,14 +1251,30 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
                 {onRefresh && (
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={async () => {
                       if (refreshing) return;
                       setRefreshing(true);
-                      void onRefresh(domain).finally(() => setRefreshing(false));
+                      try {
+                        const res = await captureTestScreenshot({ url: domain.url, format: 'png', full_page: false });
+                        if (res?.ok && res.test_capture?.image_data_url) {
+                          const freshUrl = res.test_capture.image_data_url;
+                          const nowIso = new Date().toISOString();
+                          setFallbackShotUrl(freshUrl);
+                          setFallbackShotAt(nowIso);
+                          setPreviewShot((prev) =>
+                            prev ? { ...prev, url: freshUrl, timestamp: nowIso } : prev,
+                          );
+                        }
+                      } catch {
+                        // Fall back to regular domain refresh
+                      } finally {
+                        await onRefresh(domain).catch(() => {});
+                        setRefreshing(false);
+                      }
                     }}
                     disabled={refreshing}
                     className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-semibold text-slate-200 hover:bg-slate-700 hover:text-white disabled:opacity-50"
-                    title="Refresh live status & snapshot"
+                    title="Capture fresh live screenshot & refresh status"
                   >
                     <RefreshCw className={`h-3 w-3 ${refreshing ? 'animate-spin' : ''}`} />
                     Refresh

@@ -7,7 +7,7 @@ import {
   Crown, Download, Lock, X,
 } from 'lucide-react';
 import { supabase, type Domain, type DomainIntel } from '@/lib/supabase';
-import { fetchDomains, deleteDomains, removeCachedDomainIntel, toggleDomain, runChecks, runGuestChecks, addDomainsBulk, runBulkDomainLookups, fetchCveFindings, fetchDomainIntelBatch, getIncidentScreenshotSignedUrlsBatch, fetchMonitoringIncidents, fetchEmailAlerts, fetchBrandAbuseAlerts, lookupDomainIntel, getEffectiveDomainLimit, userFacingError, type BulkAddResult, type GuestCheckResult } from '@/lib/api';
+import { fetchDomains, deleteDomains, removeCachedDomainIntel, toggleDomain, runChecks, runGuestChecks, addDomainsBulk, runBulkDomainLookups, fetchCveFindings, fetchDomainIntelBatch, getCachedDomainIntel, getIncidentScreenshotSignedUrlsBatch, fetchMonitoringIncidents, fetchEmailAlerts, fetchBrandAbuseAlerts, lookupDomainIntel, getEffectiveDomainLimit, userFacingError, type BulkAddResult, type GuestCheckResult } from '@/lib/api';
 import { isEmailAlertsLockedByDomainLimit, MAX_GUEST_OR_UNVERIFIED_DOMAINS } from '@/lib/domainLimit';
 import { isActivePaidProfile, getMembershipBadgeLabel } from '@/lib/membership';
 import { buildCveRows, rowsToCsv, rowsToXlsx, downloadFile } from '@/lib/cveExport';
@@ -718,7 +718,7 @@ function Dashboard({
     };
   }, [exportOpen]);
   const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null);
-  // Guards against duplicate concurrent scans (toolbar Run Check Now / bulk refresh)
+  // Guards against duplicate concurrent scans (toolbar Refresh All Domains / bulk refresh)
   const scanInFlightRef = useRef(false);
   const { theme, toggleTheme, timeZone, setTimeZoneId, profile } = useApp();
   const effectiveDomainLimit = isAuthenticated ? getEffectiveDomainLimit(profile) : MAX_GUEST_OR_UNVERIFIED_DOMAINS;
@@ -839,8 +839,21 @@ function Dashboard({
     setCheckMessage(null);
     setError(null);
     try {
-      const result = await runChecks();
-      setCheckMessage(`Checked ${result.checked} domain${result.checked === 1 ? '' : 's'} — ${result.up} up, ${result.down} down`);
+      const [checkRes] = await Promise.allSettled([
+        runChecks(),
+        domains.length > 0
+          ? runBulkDomainLookups(domains, {
+              onSuccess: (dom, intel) => handleIntelUpdated(dom.id, intel),
+              onError: () => {},
+            })
+          : Promise.resolve(),
+      ]);
+      if (checkRes.status === 'fulfilled') {
+        const result = checkRes.value;
+        setCheckMessage(`Refreshed ${result.checked} domain${result.checked === 1 ? '' : 's'} — ${result.up} up, ${result.down} down`);
+      } else {
+        throw checkRes.reason;
+      }
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Check failed');
@@ -1009,7 +1022,7 @@ function Dashboard({
     scanInFlightRef.current = true;
     setBulkRefreshing(true);
     setError(null);
-    const targets = domains.filter((d) => checkedIds.has(d.id) && !d.id.startsWith('guest-'));
+    const targets = filtered.filter((d) => checkedIds.has(d.id) && !d.id.startsWith('guest-'));
     if (targets.length === 0) {
       scanInFlightRef.current = false;
       setBulkRefreshing(false);
@@ -1317,19 +1330,23 @@ function Dashboard({
   const filtered = domains
     .filter((d) => {
       if (search && !d.name.toLowerCase().includes(search.toLowerCase())) return false;
-      if (filter === 'up') return isTransportReachable(d);
-      if (filter === 'down') return isConfirmedOffline(d);
-      if (filter === 'paused') return !d.enabled;
-      if (filter === 'monitoring') return d.enabled;
-      if (filter === 'parked') return isParkedOrForSale(d);
-      if (filter === 'clean') return d.reputation_badge === 'CLEAN';
-      if (filter === 'malicious') return d.reputation_badge === 'MALICIOUS';
-      if (filter === 'ssl_missing') return !d.ssl_expires_at;
+      if (filter === 'up' && !isTransportReachable(d)) return false;
+      if (filter === 'down' && !isConfirmedOffline(d)) return false;
+      if (filter === 'paused' && d.enabled) return false;
+      if (filter === 'monitoring' && !d.enabled) return false;
+      if (filter === 'parked' && !isParkedOrForSale(d)) return false;
+      if (filter === 'clean' && d.reputation_badge !== 'CLEAN') return false;
+      if (filter === 'malicious' && d.reputation_badge !== 'MALICIOUS') return false;
+      if (filter === 'ssl_missing' && d.ssl_expires_at) return false;
+      if (filter === 'newly_added' && !isNewlyAddedWithin24h(d, nowMs)) return false;
       if (sslFilter !== 'all') {
-        if (sslFilter === 'missing' && d.ssl_expires_at) return false;
-        if (sslFilter !== 'missing') {
-          if (!d.ssl_expires_at) return false;
-          const daysLeft = (new Date(d.ssl_expires_at).getTime() - nowMs) / (1000 * 60 * 60 * 24);
+        const cachedIntel = getCachedDomainIntel(d.id);
+        const sslExpiry = cachedIntel?.ssl_info?.valid_to ?? d.ssl_expires_at;
+        if (!sslExpiry) {
+          if (sslFilter !== 'missing') return false;
+        } else {
+          if (sslFilter === 'missing') return false;
+          const daysLeft = (new Date(sslExpiry).getTime() - nowMs) / (1000 * 60 * 60 * 24);
           if (sslFilter === 'expired' && daysLeft > 0) return false;
           if (sslFilter === 'expiring' && (daysLeft <= 0 || daysLeft > 30)) return false;
           if (sslFilter === 'active' && daysLeft <= 30) return false;
@@ -1342,16 +1359,16 @@ function Dashboard({
         if (repFilter === 'malicious' && badge !== 'MALICIOUS') return false;
       }
       if (timeFilter !== 'all') {
-        const checkedMs = d.last_checked_at ? new Date(d.last_checked_at).getTime() : 0;
-        if (!checkedMs) return false;
+        const addedMs = d.created_at ? new Date(d.created_at).getTime() : 0;
+        if (!addedMs) return false;
         if (timeFilter === 'custom') {
           if (customDateFrom) {
             const fromMs = new Date(`${customDateFrom}T00:00:00`).getTime();
-            if (!Number.isNaN(fromMs) && checkedMs < fromMs) return false;
+            if (!Number.isNaN(fromMs) && addedMs < fromMs) return false;
           }
           if (customDateTo) {
             const toMs = new Date(`${customDateTo}T23:59:59.999`).getTime();
-            if (!Number.isNaN(toMs) && checkedMs > toMs) return false;
+            if (!Number.isNaN(toMs) && addedMs > toMs) return false;
           }
         } else {
           const maxAgeMs =
@@ -1368,10 +1385,9 @@ function Dashboard({
                       : timeFilter === '7d'
                         ? 7 * 24 * 3600 * 1000
                         : 30 * 24 * 3600 * 1000;
-          if (nowMs - checkedMs > maxAgeMs) return false;
+          if (nowMs - addedMs > maxAgeMs) return false;
         }
       }
-      if (filter === 'newly_added') return isNewlyAddedWithin24h(d, nowMs);
       return true;
     })
     .sort((a, b) => {
@@ -1622,7 +1638,7 @@ function Dashboard({
                   Monitored Domains ({domains.length}/{effectiveDomainLimit})
                 </h3>
                 <div className="space-y-1">
-                  {domains.map((d) => (
+                  {[...domains].sort((a, b) => Number(a.enabled) - Number(b.enabled)).map((d) => (
                     <button
                       key={d.id}
                       onClick={() => setSelected(d)}
@@ -1637,7 +1653,11 @@ function Dashboard({
                           }`}
                       />
                       <span className="truncate">{d.name}</span>
-                      {!d.enabled && <span className="ml-auto text-xs dark:text-slate-600 text-slate-400">paused</span>}
+                      {!d.enabled && (
+                        <span className="ml-auto shrink-0 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-400 ring-1 ring-amber-500/30">
+                          Paused
+                        </span>
+                      )}
                     </button>
                   ))}
                   {domains.length === 0 && (
@@ -1803,7 +1823,7 @@ function Dashboard({
                   className="flex items-center gap-1.5 rounded-lg border dark:border-slate-700 dark:bg-slate-800/50 dark:text-slate-200 dark:hover:bg-slate-800 border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100 px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {checking ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-                  {checking ? 'Checking...' : 'Run Check Now'}
+                  {checking ? 'Checking...' : 'Refresh All Domains'}
                 </button>
               </div>
             )}
@@ -1828,9 +1848,12 @@ function Dashboard({
                 />
                 Select all
                 <span className="text-xs font-normal dark:text-slate-400 text-slate-500">
-                  {checkedIds.size > 0
-                    ? `(${checkedIds.size}/${filtered.length} selected)`
-                    : `(${filtered.length})`}
+                  {(() => {
+                    const visibleSelected = filtered.filter((d) => checkedIds.has(d.id)).length;
+                    return visibleSelected > 0
+                      ? `(${visibleSelected}/${filtered.length} selected)`
+                      : `(${filtered.length})`;
+                  })()}
                 </span>
               </label>
               <div className="flex flex-wrap items-center gap-2">
@@ -1850,7 +1873,7 @@ function Dashboard({
                   title="Resume monitoring for all selected domains"
                   className="flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-600 transition-colors hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-45 dark:text-emerald-300"
                 >
-                  Resume Monitoring
+                  Monitor Domains
                 </button>
                 <button
                   type="button"
@@ -2079,25 +2102,6 @@ function Dashboard({
                   >
                     <X className="h-3.5 w-3.5" />
                     Reset
-                  </button>
-                )}
-                {(filter !== 'all' || repFilter !== 'all' || sslFilter !== 'all' || timeFilter !== 'all' || customDateFrom || customDateTo || search.trim() !== '') && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFilter('all');
-                      setRepFilter('all');
-                      setSslFilter('all');
-                      setTimeFilter('all');
-                      setCustomDateFrom('');
-                      setCustomDateTo('');
-                      setSearch('');
-                    }}
-                    className="inline-flex items-center gap-1 rounded-xl border border-slate-300/80 bg-white px-2.5 py-2 text-xs font-semibold text-slate-600 transition-colors hover:border-primary-400 hover:bg-primary-50 hover:text-primary-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-primary-500/60 dark:hover:bg-slate-800 dark:hover:text-white"
-                    title="Reset all filters and search"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                    Reset Filters
                   </button>
                 )}
               </div>
