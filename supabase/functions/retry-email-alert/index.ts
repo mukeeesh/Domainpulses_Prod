@@ -370,10 +370,42 @@ Deno.serve(async (req: Request) => {
     if (alert.user_id) {
       const { data: ownerProf } = await adminClient
         .from("profiles")
-        .select("email, alert_email, email_alerts_enabled")
+        .select("email, alert_email, role, membership_status, paid_until, verified_by_admin, email_alerts_enabled")
         .eq("id", alert.user_id)
         .maybeSingle();
-      const prof = ownerProf as { email?: string | null; alert_email?: string | null; email_alerts_enabled?: boolean } | null;
+      const prof = ownerProf as {
+        email?: string | null;
+        alert_email?: string | null;
+        role?: string | null;
+        membership_status?: string | null;
+        paid_until?: string | null;
+        verified_by_admin?: boolean | null;
+        email_alerts_enabled?: boolean | null;
+      } | null;
+      const isAdminOwner = prof?.role === "admin";
+      const paidUntilMs = prof?.paid_until ? new Date(prof.paid_until).getTime() : NaN;
+      const isActivePaidOwner =
+        prof?.membership_status === "PAID" &&
+        prof?.verified_by_admin === true &&
+        Number.isFinite(paidUntilMs) &&
+        paidUntilMs > Date.now();
+      if (!isAdminOwner && !isActivePaidOwner) {
+        const msg = "Alert suppressed — free or expired account does not receive automated email alerts.";
+        await adminClient
+          .from("email_alerts")
+          .update({
+            delivery_status: "suppressed",
+            sent_ok: false,
+            last_attempt_at: nowIso,
+            error: msg,
+          })
+          .eq("id", alert.id);
+        return jsonResponse({
+          ok: false,
+          delivery_status: "suppressed",
+          error: msg,
+        });
+      }
       if (prof?.email_alerts_enabled === false) {
         await adminClient
           .from("email_alerts")

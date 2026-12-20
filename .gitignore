@@ -27,3 +27,6 @@ supabase/.env
 supabase/.temp
 .netlify
 .dyad/
+
+.vercel
+.env*

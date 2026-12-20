@@ -557,6 +557,7 @@ function Shell({
             onSwitchToSignUp={handleSwitchToSignUp}
             onDomainCountChange={setDomainCount}
             alertsLocked={alertsLockedByLimit}
+            canViewScreenshots={Boolean(isAuthenticated && (isAdmin || isActivePaid))}
           />
         )}
         {route.page === 'alerts' && (
@@ -665,12 +666,14 @@ function Dashboard({
   onSwitchToSignUp,
   onDomainCountChange,
   alertsLocked = false,
+  canViewScreenshots = false,
 }: {
   isAuthenticated: boolean;
   onOpenAuth: (mode?: 'login' | 'signup') => void;
   onSwitchToSignUp: () => Promise<void>;
   onDomainCountChange: (count: number) => void;
   alertsLocked?: boolean;
+  canViewScreenshots?: boolean;
 }) {
 const GUEST_DOMAINS_STORAGE_KEY = 'domainpulses_guest_domains_v1';
 
@@ -1010,6 +1013,11 @@ function readCachedGuestDomains(): Domain[] {
   }, [domains, isAuthenticated, applyGuestCheckResults, load]);
 
   const handleToggle = async (id: string, enabled: boolean) => {
+    if (!isAuthenticated || id.startsWith('guest-')) {
+      setError('Create an account to view or perform monitoring features.');
+      onOpenAuth('signup');
+      return;
+    }
     try {
       await toggleDomain(id, enabled);
       await load();
@@ -1019,6 +1027,11 @@ function readCachedGuestDomains(): Domain[] {
   };
 
   const handleBulkToggleMonitoring = async (enable: boolean) => {
+    if (!isAuthenticated) {
+      setError('Create an account to view or perform monitoring features.');
+      onOpenAuth('signup');
+      return;
+    }
     if (bulkToggling || checkedIds.size === 0) return;
     const eligible = filtered.filter((d) => checkedIds.has(d.id) && (enable ? !d.enabled : d.enabled));
     if (eligible.length === 0) {
@@ -2227,6 +2240,7 @@ function readCachedGuestDomains(): Domain[] {
                     onRename={handleRenameDomain}
                     selected={checkedIds.has(domain.id)}
                     onCheck={handleCheck}
+                    canViewScreenshots={canViewScreenshots}
                   />
                 ))}
               </div>

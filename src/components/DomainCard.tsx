@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { MoreVertical, Clock, Zap, ShieldCheck, ExternalLink, Building2, Calendar, ShieldAlert, ChevronDown, ChevronUp, Loader2, RefreshCw, ShieldOff, X, Tag, AlertTriangle, Camera, Eye, Wifi, WifiOff } from 'lucide-react';
+import { MoreVertical, Clock, Zap, ShieldCheck, ExternalLink, Building2, Calendar, ShieldAlert, ChevronDown, ChevronUp, Loader2, RefreshCw, ShieldOff, X, Tag, AlertTriangle, Camera, Eye, Wifi, WifiOff, Lock } from 'lucide-react';
 import type { Domain, DomainIntel } from '@/lib/supabase';
 import { fetchDomainIntel, getCachedDomainIntel, getCachedSignedUrl, getIncidentScreenshotSignedUrl, lookupDomainIntel, captureTestScreenshot } from '@/lib/api';
 import { formatRelativeTime, formatResponseTime, formatTimestampShort } from '@/lib/format';
@@ -9,6 +9,7 @@ import { deriveDomainMonitorPresentation, getHttpStatusBadgeStyle } from '@/lib/
 import { useApp } from '@/lib/theme';
 import { ReputationBadgeBadge, ReputationReportModal } from './ReputationBadge';
 import { FullScreenScreenshotModal } from './FullScreenScreenshotModal';
+import { ScreenshotLockedModal } from './ScreenshotLockedModal';
 import { deriveReputationBadge } from '@/lib/reputation';
 
 interface DomainCardProps {
@@ -21,12 +22,14 @@ interface DomainCardProps {
   onCheck?: (id: string, checked: boolean) => void;
   onOpenAuth?: (mode?: 'login' | 'signup') => void;
   onRename?: (id: string, newName: string) => void;
+  canViewScreenshots?: boolean;
 }
 
-export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdated, selected = false, onCheck, onOpenAuth, onRename }: DomainCardProps) {
+export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdated, selected = false, onCheck, onOpenAuth, onRename, canViewScreenshots = false }: DomainCardProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [showParkedModal, setShowParkedModal] = useState(false);
   const [showRepModal, setShowRepModal] = useState(false);
+  const [showScreenshotLockedModal, setShowScreenshotLockedModal] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [checkFailed, setCheckFailed] = useState(false);
   const [intel, setIntel] = useState<DomainIntel | null>(() => getCachedDomainIntel(domain.id) ?? null);
@@ -34,12 +37,13 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
   const [intelError, setIntelError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [recoveryShotUrl, setRecoveryShotUrl] = useState<string | null>(() =>
-    domain.recovery_screenshot_path ? getCachedSignedUrl(domain.recovery_screenshot_path) : null,
+    canViewScreenshots && domain.recovery_screenshot_path ? getCachedSignedUrl(domain.recovery_screenshot_path) : null,
   );
   const [outageShotUrl, setOutageShotUrl] = useState<string | null>(() =>
-    domain.outage_screenshot_path ? getCachedSignedUrl(domain.outage_screenshot_path) : null,
+    canViewScreenshots && domain.outage_screenshot_path ? getCachedSignedUrl(domain.outage_screenshot_path) : null,
   );
   const readSavedShot = (): { url: string; at: string } | null => {
+    if (!canViewScreenshots) return null;
     try {
       const raw = window.localStorage.getItem(`domainpulses_last_shot_${domain.id}`);
       if (!raw) return null;
@@ -50,6 +54,7 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
     }
   };
   const saveShotLocally = (url: string, at: string) => {
+    if (!canViewScreenshots) return;
     try {
       window.localStorage.setItem(`domainpulses_last_shot_${domain.id}`, JSON.stringify({ url, at }));
     } catch {
@@ -58,6 +63,7 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
   };
 
   const [fallbackShotUrl, setFallbackShotUrl] = useState<string | null>(() => {
+    if (!canViewScreenshots) return null;
     const saved = readSavedShot();
     if (saved?.url) return saved.url;
     return !domain.recovery_screenshot_path && !domain.outage_screenshot_path && domain.latest_screenshot_path
@@ -131,6 +137,14 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
   }, [domain.id, domain.reputation_badge, domain.parked_checked_at, onIntelUpdated]);
 
   useEffect(() => {
+    if (!canViewScreenshots) {
+      setRecoveryShotUrl(null);
+      setOutageShotUrl(null);
+      setFallbackShotUrl(null);
+      setPreviewShot(null);
+      setFullScreenShot(null);
+      return;
+    }
     let active = true;
     const recPath = domain.recovery_screenshot_path?.trim() || null;
     const outPath = domain.outage_screenshot_path?.trim() || null;
@@ -159,7 +173,7 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
       }
     })();
     return () => { active = false; };
-  }, [domain.id, domain.recovery_screenshot_path, domain.outage_screenshot_path, domain.latest_screenshot_path]);
+  }, [canViewScreenshots, domain.id, domain.recovery_screenshot_path, domain.outage_screenshot_path, domain.latest_screenshot_path]);
 
   const executeIntelLookup = async (force = true) => {
     if (domain.id.startsWith('guest-')) return;
@@ -184,22 +198,31 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
 
   const repBadge = deriveReputationBadge(intel, domain.reputation_badge, intelLoading || refreshing);
 
+  const openScreenshotLocked = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setShowScreenshotLockedModal(true);
+  };
+
   const handleRefresh = async (e: React.MouseEvent) => {
     e.stopPropagation();
     if (!onRefresh) return;
     setRefreshing(true);
     setCheckFailed(false);
     try {
-      const [shotRes] = await Promise.allSettled([
-        captureTestScreenshot({ url: domain.url, format: 'png', full_page: false }),
-        onRefresh(domain),
-      ]);
-      if (shotRes.status === 'fulfilled' && shotRes.value?.ok && shotRes.value.test_capture?.image_data_url) {
-        const freshUrl = shotRes.value.test_capture.image_data_url;
-        const nowIso = new Date().toISOString();
-        setFallbackShotUrl(freshUrl);
-        setFallbackShotAt(nowIso);
-        saveShotLocally(freshUrl, nowIso);
+      if (canViewScreenshots) {
+        const [shotRes] = await Promise.allSettled([
+          captureTestScreenshot({ url: domain.url, format: 'png', fullPage: false }),
+          onRefresh(domain),
+        ]);
+        if (shotRes.status === 'fulfilled' && shotRes.value?.ok && shotRes.value.test_capture?.image_data_url) {
+          const freshUrl = shotRes.value.test_capture.image_data_url;
+          const nowIso = new Date().toISOString();
+          setFallbackShotUrl(freshUrl);
+          setFallbackShotAt(nowIso);
+          saveShotLocally(freshUrl, nowIso);
+        }
+      } else {
+        await onRefresh(domain);
       }
     } catch {
       setCheckFailed(true);
@@ -530,80 +553,94 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          {recoveryShotUrl && (
+          {!canViewScreenshots ? (
             <button
               type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setPreviewShot({
-                  url: recoveryShotUrl,
-                  label: 'ONLINE Recovery Screenshot',
-                  timestamp: domain.recovery_screenshot_at ?? domain.latest_screenshot_at ?? null,
-                  incidentRef: domain.recovery_incident_ref ?? null,
-                });
-              }}
-              className="inline-flex items-center gap-1 rounded bg-accent-500/15 px-2 py-0.5 font-semibold text-accent-300 hover:bg-accent-500/25"
-              title="View ONLINE Recovery Screenshot"
+              onClick={openScreenshotLocked}
+              className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-2 py-0.5 font-semibold text-amber-300 ring-1 ring-amber-500/30 transition-colors hover:bg-amber-500/25"
+              title="Screenshot viewing is locked on free accounts"
             >
-              <Camera className="h-3 w-3" />
-              Recovery Shot
-            </button>
-          )}
-          {outageShotUrl && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setPreviewShot({
-                  url: outageShotUrl,
-                  label: 'OFFLINE Incident Screenshot',
-                  timestamp: domain.outage_screenshot_at ?? null,
-                  incidentRef: domain.outage_incident_ref ?? null,
-                });
-              }}
-              className="inline-flex items-center gap-1 rounded bg-error-500/15 px-2 py-0.5 font-semibold text-error-300 hover:bg-error-500/25"
-              title="View preserved OFFLINE Incident Screenshot"
-            >
-              <Camera className="h-3 w-3" />
-              Outage Shot
-            </button>
-          )}
-          {!recoveryShotUrl && !outageShotUrl && fallbackShotUrl && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setPreviewShot({
-                  url: fallbackShotUrl,
-                  label: domain.latest_screenshot_event === 'recovered'
-                    ? 'ONLINE Recovery Screenshot'
-                    : domain.latest_screenshot_event === 'offline'
-                    ? 'OFFLINE Incident Screenshot'
-                    : 'Website Snapshot',
-                  timestamp: domain.latest_screenshot_at ?? null,
-                  incidentRef: null,
-                });
-              }}
-              className="inline-flex items-center gap-1 rounded bg-primary-500/15 px-2 py-0.5 font-semibold text-primary-300 hover:bg-primary-500/25"
-            >
-              <Camera className="h-3 w-3" />
-              Screenshot
-            </button>
-          )}
-          {!recoveryShotUrl && !outageShotUrl && !fallbackShotUrl && (
-            <span
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-semibold ${
-                monitor.isOffline
-                  ? 'bg-error-500/15 text-error-300'
-                  : monitor.isHealthy
-                  ? 'bg-accent-500/15 text-accent-300'
-                  : 'bg-slate-500/15 text-slate-300'
-              }`}
-              title="Live domain state viewer (awaiting screenshot capture)"
-            >
-              <Camera className="h-3 w-3" />
+              <Lock className="h-3 w-3" />
               Live State
-            </span>
+            </button>
+          ) : (
+            <>
+              {recoveryShotUrl && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setPreviewShot({
+                      url: recoveryShotUrl,
+                      label: 'ONLINE Recovery Screenshot',
+                      timestamp: domain.recovery_screenshot_at ?? domain.latest_screenshot_at ?? null,
+                      incidentRef: domain.recovery_incident_ref ?? null,
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 rounded bg-accent-500/15 px-2 py-0.5 font-semibold text-accent-300 hover:bg-accent-500/25"
+                  title="View ONLINE Recovery Screenshot"
+                >
+                  <Camera className="h-3 w-3" />
+                  Recovery Shot
+                </button>
+              )}
+              {outageShotUrl && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setPreviewShot({
+                      url: outageShotUrl,
+                      label: 'OFFLINE Incident Screenshot',
+                      timestamp: domain.outage_screenshot_at ?? null,
+                      incidentRef: domain.outage_incident_ref ?? null,
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 rounded bg-error-500/15 px-2 py-0.5 font-semibold text-error-300 hover:bg-error-500/25"
+                  title="View preserved OFFLINE Incident Screenshot"
+                >
+                  <Camera className="h-3 w-3" />
+                  Outage Shot
+                </button>
+              )}
+              {!recoveryShotUrl && !outageShotUrl && fallbackShotUrl && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setPreviewShot({
+                      url: fallbackShotUrl,
+                      label: domain.latest_screenshot_event === 'recovered'
+                        ? 'ONLINE Recovery Screenshot'
+                        : domain.latest_screenshot_event === 'offline'
+                        ? 'OFFLINE Incident Screenshot'
+                        : 'Website Snapshot',
+                      timestamp: domain.latest_screenshot_at ?? null,
+                      incidentRef: null,
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 rounded bg-primary-500/15 px-2 py-0.5 font-semibold text-primary-300 hover:bg-primary-500/25"
+                >
+                  <Camera className="h-3 w-3" />
+                  Screenshot
+                </button>
+              )}
+              {!recoveryShotUrl && !outageShotUrl && !fallbackShotUrl && (
+                <span
+                  className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-semibold ${
+                    monitor.isOffline
+                      ? 'bg-error-500/15 text-error-300'
+                      : monitor.isHealthy
+                      ? 'bg-accent-500/15 text-accent-300'
+                      : 'bg-slate-500/15 text-slate-300'
+                  }`}
+                  title="Live domain state viewer (awaiting screenshot capture)"
+                >
+                  <Camera className="h-3 w-3" />
+                  Live State
+                </span>
+              )}
+            </>
           )}
         </div>
       </div>
@@ -679,7 +716,7 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
                     if (refreshing) return;
                     setRefreshing(true);
                     try {
-                      const res = await captureTestScreenshot({ url: domain.url, format: 'png', full_page: false });
+                      const res = await captureTestScreenshot({ url: domain.url, format: 'png', fullPage: false });
                       if (res?.ok && res.test_capture?.image_data_url) {
                         const freshUrl = res.test_capture.image_data_url;
                         const nowIso = new Date().toISOString();
@@ -764,7 +801,7 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
                     if (refreshing) return;
                     setRefreshing(true);
                     try {
-                      const res = await captureTestScreenshot({ url: domain.url, format: 'png', full_page: false });
+                      const res = await captureTestScreenshot({ url: domain.url, format: 'png', fullPage: false });
                       if (res?.ok && res.test_capture?.image_data_url) {
                         const freshUrl = res.test_capture.image_data_url;
                         const nowIso = new Date().toISOString();
@@ -872,7 +909,7 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
                     if (refreshing) return;
                     setRefreshing(true);
                     try {
-                      const res = await captureTestScreenshot({ url: domain.url, format: 'png', full_page: false });
+                      const res = await captureTestScreenshot({ url: domain.url, format: 'png', fullPage: false });
                       if (res?.ok && res.test_capture?.image_data_url) {
                         const freshUrl = res.test_capture.image_data_url;
                         const nowIso = new Date().toISOString();
@@ -921,8 +958,87 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
         </div>
       )}
 
+      {/* Locked screenshot placeholder for free / unauthorized users */}
+      {!canViewScreenshots && (
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={openScreenshotLocked}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              e.stopPropagation();
+              setShowScreenshotLockedModal(true);
+            }
+          }}
+          className="mt-2.5 group/shot relative flex h-24 cursor-pointer flex-col justify-between overflow-hidden rounded-xl border border-amber-500/30 bg-slate-950/80 p-2.5 transition-colors hover:border-amber-400/50 hover:bg-slate-900/90"
+          title="Screenshot viewing is locked on free accounts"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-amber-500/35 bg-amber-500/15 text-amber-400">
+                <Lock className="h-3.5 w-3.5" />
+              </div>
+              <div className="min-w-0">
+                <p className="truncate font-mono text-[11px] font-semibold text-amber-300">
+                  SCREENSHOT LOCKED
+                </p>
+                <p className="truncate text-[10px] text-slate-400">
+                  Upgrade or create an eligible account to view previews
+                </p>
+              </div>
+            </div>
+            <span
+              className={`shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase ${
+                monitor.isOffline
+                  ? 'bg-error-500/15 text-error-300'
+                  : monitor.isHealthy
+                  ? 'bg-accent-500/15 text-accent-300'
+                  : 'bg-slate-800 text-slate-300'
+              }`}
+            >
+              {domain.last_status_code !== null ? `HTTP ${domain.last_status_code}` : monitor.networkStatus}
+            </span>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 text-[10px] text-slate-300">
+            <div className="min-w-0">
+              <span className="block truncate font-mono text-[9px] text-slate-400">
+                {domain.last_checked_at
+                  ? formatTimestampShort(domain.last_checked_at, timeZone)
+                  : 'Not checked yet'}
+                {domain.last_response_time_ms !== null
+                  ? ` · ${formatResponseTime(domain.last_response_time_ms)}`
+                  : ''}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <a
+                href={domain.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => e.stopPropagation()}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800/90 px-2 py-0.5 text-[10px] font-semibold text-slate-200 transition-colors hover:bg-slate-700"
+              >
+                Open Live Site
+                <ExternalLink className="h-2.5 w-2.5" />
+              </a>
+              <button
+                type="button"
+                onClick={openScreenshotLocked}
+                className="inline-flex items-center gap-1 text-amber-300 hover:text-amber-200"
+                title="Screenshot locked — click for details"
+                aria-label="Screenshot locked"
+              >
+                <Eye className="h-3 w-3" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Uniform Live Domain State Viewer frame when no captured screenshot exists yet */}
-      {!recoveryShotUrl && !outageShotUrl && !fallbackShotUrl && (
+      {canViewScreenshots && !recoveryShotUrl && !outageShotUrl && !fallbackShotUrl && (
         <div
           className={`mt-2.5 group/shot relative h-24 overflow-hidden rounded-xl border bg-slate-50 dark:bg-slate-950/80 ${
             monitor.isOffline
@@ -1303,7 +1419,7 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
                       if (refreshing) return;
                       setRefreshing(true);
                       try {
-                        const res = await captureTestScreenshot({ url: domain.url, format: 'png', full_page: false });
+                        const res = await captureTestScreenshot({ url: domain.url, format: 'png', fullPage: false });
                         if (res?.ok && res.test_capture?.image_data_url) {
                           const freshUrl = res.test_capture.image_data_url;
                           const nowIso = new Date().toISOString();
@@ -1493,13 +1609,21 @@ export function DomainCard({ domain, onClick, onToggle, onRefresh, onIntelUpdate
         document.body,
       )}
 
-      {fullScreenShot && (
+      {fullScreenShot && canViewScreenshots && (
         <FullScreenScreenshotModal
           url={fullScreenShot.url}
           domainName={domain.name}
           screenshotType={fullScreenShot.label}
           timestamp={fullScreenShot.timestamp}
           onClose={() => setFullScreenShot(null)}
+        />
+      )}
+
+      {showScreenshotLockedModal && (
+        <ScreenshotLockedModal
+          domainName={domain.name}
+          onCreateAccount={() => onOpenAuth?.('signup')}
+          onClose={() => setShowScreenshotLockedModal(false)}
         />
       )}
     </div>
