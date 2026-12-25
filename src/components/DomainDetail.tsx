@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { X, Trash2, ExternalLink, Clock, Server, ShieldCheck, Activity, Bug, Loader2, RefreshCw, FileSpreadsheet, FileText as FileTextIcon, ShieldOff, Tag, Mail, CheckCircle2, AlertCircle, Wifi, WifiOff, Camera, SlidersHorizontal, Lock } from 'lucide-react';
+import { X, Trash2, ExternalLink, Clock, Server, ShieldCheck, Activity, Bug, Loader2, RefreshCw, FileSpreadsheet, FileText as FileTextIcon, ShieldOff, Tag, Mail, CheckCircle2, AlertCircle, Wifi, WifiOff, Camera, SlidersHorizontal, Lock, Download, ChevronDown } from 'lucide-react';
 import type { Domain, Check, CveFinding, CveScanRun, DomainIntel } from '@/lib/supabase';
 import { fetchDomainChecks, fetchCveFindings, fetchCveScanRuns, scanCves, type CveScanResult, fetchDomainIntel, getCachedDomainIntel, getCachedSignedUrl, lookupDomainIntel, updateDomainAlertEmail, updateDomainMonitorConfig, getAlertEmail, sendTestAlertEmail, getIncidentScreenshotSignedUrl, userFacingError } from '@/lib/api';
 import { buildCveRows, rowsToCsv, rowsToXlsx, downloadFile } from '@/lib/cveExport';
@@ -376,10 +376,39 @@ export function DomainDetail({
     });
   }, [cves, cveSearch, cveSeverityFilter, cveDateFilter, cveViewFilter]);
 
+  const [selectedCveIds, setSelectedCveIds] = useState<Set<string>>(() => new Set());
+  const [cveExportOpen, setCveExportOpen] = useState(false);
+
+  const toggleCveSelection = (id: string) => {
+    setSelectedCveIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const allFilteredSelected =
+    filteredCves.length > 0 && filteredCves.every((cve) => selectedCveIds.has(cve.id));
+
+  const toggleSelectAllCves = () => {
+    if (allFilteredSelected) {
+      setSelectedCveIds(new Set());
+    } else {
+      setSelectedCveIds(new Set(filteredCves.map((cve) => cve.id)));
+    }
+  };
+
   const handleCveExport = (format: 'csv' | 'xlsx') => {
-    const rows = buildCveRows(filteredCves.length > 0 ? filteredCves : cves, [domain]);
+    const baseList = filteredCves.length > 0 ? filteredCves : cves;
+    const targetCves =
+      selectedCveIds.size > 0
+        ? baseList.filter((cve) => selectedCveIds.has(cve.id))
+        : baseList;
+    const rows = buildCveRows(targetCves, [domain]);
     if (rows.length === 0) return;
     const stamp = new Date().toISOString().slice(0, 10);
+    setCveExportOpen(false);
     if (format === 'csv') {
       downloadFile(rowsToCsv(rows), `cve-${domain.name}-${stamp}.csv`, 'text/csv;charset=utf-8');
     } else {
@@ -889,23 +918,51 @@ export function DomainDetail({
                   {cveSummary.freshnessLabel}
                 </span>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {cves.length > 0 && (
                   <>
                     <button
                       type="button"
-                      onClick={() => handleCveExport('csv')}
-                      className="flex items-center gap-1.5 rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:bg-slate-800"
+                      onClick={toggleSelectAllCves}
+                      className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900/70 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:bg-slate-800"
                     >
-                      <FileTextIcon className="h-3.5 w-3.5" /> CSV
+                      {allFilteredSelected
+                        ? `Clear (${selectedCveIds.size})`
+                        : selectedCveIds.size > 0
+                        ? `Select All (${selectedCveIds.size} selected)`
+                        : 'Select All'}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => handleCveExport('xlsx')}
-                      className="flex items-center gap-1.5 rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:bg-slate-800"
-                    >
-                      <FileSpreadsheet className="h-3.5 w-3.5" /> XLSX
-                    </button>
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={() => setCveExportOpen((prev) => !prev)}
+                        className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900/70 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        {selectedCveIds.size > 0 ? `Export (${selectedCveIds.size})` : 'Export'}
+                        <ChevronDown className="h-3 w-3 opacity-70" />
+                      </button>
+                      {cveExportOpen && (
+                        <div className="absolute right-0 z-20 mt-1 w-40 rounded-lg border border-slate-700 bg-slate-900 p-1 shadow-xl">
+                          <button
+                            type="button"
+                            onClick={() => handleCveExport('csv')}
+                            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-slate-200 hover:bg-slate-800"
+                          >
+                            <FileTextIcon className="h-3.5 w-3.5 text-slate-400" />
+                            Export CSV
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleCveExport('xlsx')}
+                            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-slate-200 hover:bg-slate-800"
+                          >
+                            <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-400" />
+                            Export XLSX
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </>
                 )}
                 <button
@@ -1068,9 +1125,23 @@ export function DomainDetail({
                       : 'bg-slate-800 text-slate-400';
 
                   return (
-                    <div key={cve.id} className="rounded-lg border border-slate-800/70 bg-slate-950/40 px-3 py-2.5">
+                    <div
+                      key={cve.id}
+                      className={`rounded-lg border px-3 py-2.5 transition-colors ${
+                        selectedCveIds.has(cve.id)
+                          ? 'border-primary-500/60 bg-primary-500/10'
+                          : 'border-slate-800/70 bg-slate-950/40'
+                      }`}
+                    >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-1.5">
+                          <input
+                            type="checkbox"
+                            checked={selectedCveIds.has(cve.id)}
+                            onChange={() => toggleCveSelection(cve.id)}
+                            aria-label={`Select ${cve.cve_id}`}
+                            className="h-3.5 w-3.5 rounded border-slate-600 bg-slate-900 accent-primary-500 cursor-pointer"
+                          />
                           <span className="font-mono text-sm font-semibold text-white">{cve.cve_id}</span>
                           {cve.severity && (
                             <span

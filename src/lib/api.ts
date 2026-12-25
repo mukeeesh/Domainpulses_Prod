@@ -650,34 +650,28 @@ export async function deleteDomains(ids: string[]): Promise<void> {
   const { data: { session } } = await supabase.auth.getSession();
   const userId = session?.user?.id ?? null;
 
-  const { data: deletedRows, error } = await supabase
+  // Delete all associated data for these domains first (handles ON DELETE SET NULL tables cleanly)
+  const cleanupTables = [
+    'monitoring_incidents',
+    'incident_events',
+    'email_alerts',
+    'domain_intel',
+    'checks',
+    'cve_findings',
+    'brand_abuse_alerts',
+  ];
+  await Promise.allSettled(
+    cleanupTables.map((table) => {
+      const q = supabase.from(table).delete().in('domain_id', uniqueIds);
+      return userId ? q.eq('user_id', userId) : q;
+    }),
+  );
+
+  const { error } = await supabase
     .from('domains')
     .delete()
-    .in('id', uniqueIds)
-    .select('id, name');
+    .in('id', uniqueIds);
   if (error) throw error;
-
-  if (userId && Array.isArray(deletedRows) && deletedRows.length > 0) {
-    const events = deletedRows
-      .filter((row): row is { id: string; name: string } => typeof row?.name === 'string' && row.name.length > 0)
-      .map((row) => ({
-        user_id: userId,
-        domain_id: null,
-        domain_name: row.name,
-        event_type: 'domain_removed',
-        title: `Domain removed from monitoring: ${row.name}`,
-      }));
-    if (events.length > 0) {
-      // Best-effort batched audit log — must never delay or fail domain deletion
-      void (async () => {
-        try {
-          await supabase.from('incident_events').insert(events);
-        } catch {
-          // Audit logging is non-blocking
-        }
-      })();
-    }
-  }
 }
 
 export async function deleteDomain(id: string): Promise<void> {
@@ -759,12 +753,21 @@ export async function toggleDomain(id: string, enabled: boolean): Promise<void> 
   }
 }
 
-export async function fetchDomains(): Promise<Domain[]> {
+export async function fetchDomains(explicitUserId?: string): Promise<Domain[]> {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
-  // Prefer local session lookup to avoid an extra /auth/v1/user round-trip on initial dashboard load.
-  // Supabase RLS enforces auth.uid() = user_id server-side using the verified JWT.
-  const { data: { session } } = await supabase.auth.getSession();
-  const userId = session?.user?.id;
+  // Prefer explicit user ID from AuthContext/profile, then local session lookup,
+  // and finally fall back to getUser() so a transiently unhydrated session never
+  // silently returns an empty domain list for an authenticated user.
+  let userId = explicitUserId?.trim() || '';
+  if (!userId) {
+    const { data: { session } } = await supabase.auth.getSession();
+    userId = session?.user?.id ?? '';
+  }
+  if (!userId) {
+    const { data: { user }, error: userError } = await supabase.auth.getUser();
+    if (userError) throw userError;
+    userId = user?.id ?? '';
+  }
   if (!userId) return [];
   const { data, error } = await supabase
     .from('domains')
@@ -774,7 +777,7 @@ export async function fetchDomains(): Promise<Domain[]> {
   if (error) throw error;
   if (typeof performance !== 'undefined') {
     const ms = Math.round(performance.now() - t0);
-    console.debug(`[DP-032] fetchDomains: ${data?.length ?? 0} domains in ${ms}ms`);
+    console.debug(`[DP-035] fetchDomains: ${data?.length ?? 0} domains in ${ms}ms`);
   }
   return (data ?? []) as Domain[];
 }

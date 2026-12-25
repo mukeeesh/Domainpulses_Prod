@@ -7,7 +7,7 @@ import {
   Crown, Download, Lock, X,
 } from 'lucide-react';
 import { supabase, type Domain, type DomainIntel } from '@/lib/supabase';
-import { addDomain, fetchDomains, deleteDomains, removeCachedDomainIntel, toggleDomain, runChecks, runGuestChecks, addDomainsBulk, runBulkDomainLookups, fetchCveFindings, fetchDomainIntelBatch, getCachedDomainIntel, getIncidentScreenshotSignedUrlsBatch, fetchMonitoringIncidents, fetchEmailAlerts, fetchBrandAbuseAlerts, lookupDomainIntel, getEffectiveDomainLimit, userFacingError, type BulkAddResult, type GuestCheckResult } from '@/lib/api';
+import { addDomain, fetchDomains, deleteDomains, removeCachedDomainIntel, toggleDomain, runChecks, runGuestChecks, addDomainsBulk, runBulkDomainLookups, fetchCveFindings, scanCves, captureSitePreviewScreenshot, fetchDomainIntelBatch, getCachedDomainIntel, getIncidentScreenshotSignedUrlsBatch, fetchMonitoringIncidents, fetchEmailAlerts, fetchBrandAbuseAlerts, lookupDomainIntel, getEffectiveDomainLimit, userFacingError, type BulkAddResult, type GuestCheckResult } from '@/lib/api';
 import { isEmailAlertsLockedByDomainLimit, MAX_GUEST_OR_UNVERIFIED_DOMAINS } from '@/lib/domainLimit';
 import { isActivePaidProfile, getMembershipBadgeLabel } from '@/lib/membership';
 import { buildCveRows, rowsToCsv, rowsToXlsx, downloadFile } from '@/lib/cveExport';
@@ -498,10 +498,25 @@ function Shell({
                         <span className="inline-flex items-center gap-1 rounded bg-accent-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-accent-500">
                           <VerifiedIcon className="h-2.5 w-2.5" /> Email Verified
                         </span>
-                        <span className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${(profile?.org_domain_verified || (profile?.email_verified && /@morningstar\.com$/i.test(profile?.email ?? ''))) ? 'bg-primary-500/15 text-primary-400' : 'bg-slate-500/15 text-slate-400'}`}>
-                          <Building2 className="h-2.5 w-2.5" />
-                          {profile?.org_domain_verified ? `Org: ${profile.org_domain}` : 'Org Unverified'}
-                        </span>
+                        {(() => {
+                          const emailDomain = (profile?.email ?? '').split('@')[1]?.toLowerCase() ?? '';
+                          const isFreePublic = new Set([
+                            'gmail.com', 'googlemail.com', 'yahoo.com', 'yahoo.in', 'outlook.com',
+                            'hotmail.com', 'live.com', 'msn.com', 'icloud.com', 'me.com',
+                            'proton.me', 'protonmail.com', 'aol.com', 'mail.com', 'gmx.com',
+                            'yandex.com', 'zoho.com', 'rediffmail.com',
+                          ]).has(emailDomain);
+                          const isOrgVerified = Boolean(
+                            profile?.org_domain_verified ||
+                            (profile?.email_verified && emailDomain && !isFreePublic)
+                          );
+                          return (
+                            <span className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${isOrgVerified ? 'bg-emerald-500/15 text-emerald-400' : 'bg-slate-500/15 text-slate-400'}`}>
+                              <Building2 className="h-2.5 w-2.5" />
+                              {isOrgVerified ? 'Org Verified' : 'Org Unverified'}
+                            </span>
+                          );
+                        })()}
                         <span className="inline-flex items-center rounded bg-slate-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 dark:text-slate-300">
                           Domains: {domainCount}/{effectiveDomainLimit}
                         </span>
@@ -592,6 +607,7 @@ function Shell({
         {route.page === 'dashboard' && (
           <Dashboard
             isAuthenticated={isAuthenticated}
+            userId={profile?.id ?? null}
             onOpenAuth={openAuthModal}
             onSwitchToSignUp={handleSwitchToSignUp}
             onDomainCountChange={setDomainCount}
@@ -701,6 +717,7 @@ function NavBtn({ active, onClick, icon, children }: { active: boolean; onClick:
 
 function Dashboard({
   isAuthenticated,
+  userId,
   onOpenAuth,
   onSwitchToSignUp,
   onDomainCountChange,
@@ -708,6 +725,7 @@ function Dashboard({
   canViewScreenshots = false,
 }: {
   isAuthenticated: boolean;
+  userId?: string | null;
   onOpenAuth: (mode?: 'login' | 'signup') => void;
   onSwitchToSignUp: () => Promise<void>;
   onDomainCountChange: (count: number) => void;
@@ -822,6 +840,8 @@ function writeCachedGuestDomains(domains: Domain[]): void {
     };
   }, [exportOpen]);
   const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null);
+  const [bulkShotProgress, setBulkShotProgress] = useState<{ done: number; total: number } | null>(null);
+  const [ssSummaryPopup, setSsSummaryPopup] = useState<{ ok: number; failed: number; total: number } | null>(null);
   const [bulkToggling, setBulkToggling] = useState(false);
   // Guards against duplicate concurrent scans (toolbar Refresh All Domains / bulk refresh)
   const scanInFlightRef = useRef(false);
@@ -839,8 +859,11 @@ function writeCachedGuestDomains(domains: Domain[]): void {
   const [sidebarInputFocused, setSidebarInputFocused] = useState(false);
   const [tzOpen, setTzOpen] = useState(false);
 
-  // Animate sidebar popping out on initial load/refresh, then auto-collapse after 3s
+  // Animate sidebar popping out once per browser tab load/refresh (never on in-app page switches)
   useEffect(() => {
+    const win = window as Window & { __dpSidebarIntroShown?: boolean };
+    if (win.__dpSidebarIntroShown) return;
+    win.__dpSidebarIntroShown = true;
     const raf = window.requestAnimationFrame(() => {
       setSidebarOpen(true);
     });
@@ -911,7 +934,7 @@ function writeCachedGuestDomains(domains: Domain[]): void {
     setError(null);
     try {
       const loadStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      let data = await fetchDomains();
+      let data = await fetchDomains(userId ?? undefined);
 
       // Immediately render existing saved domains before kicking off background
       // guest-domain migration or intelligence/screenshot prefetches.
@@ -1032,7 +1055,7 @@ function writeCachedGuestDomains(domains: Domain[]): void {
     } finally {
       setLoading(false);
     }
-  }, [isAuthenticated, onDomainCountChange]);
+  }, [isAuthenticated, userId, onDomainCountChange]);
 
   useEffect(() => {
     load();
@@ -1073,27 +1096,66 @@ function writeCachedGuestDomains(domains: Domain[]): void {
     setCheckMessage(null);
     setError(null);
     try {
-      const [checkRes] = await Promise.allSettled([
-        runChecks(),
-        domains.length > 0
-          ? runBulkDomainLookups(domains, {
-              onSuccess: (dom, intel) => handleIntelUpdated(dom.id, intel),
-              onError: () => {},
-            })
-          : Promise.resolve(),
-      ]);
-      if (checkRes.status === 'fulfilled') {
-        const result = checkRes.value;
-        setCheckMessage(`Refreshed ${result.checked} domain${result.checked === 1 ? '' : 's'} — ${result.up} up, ${result.down} down`);
-      } else {
-        throw checkRes.reason;
-      }
+      // Run fast reachability check first and immediately refresh saved data + batched screenshots.
+      // Heavy intel lookups and CVE scans continue in the background without blocking the UI.
+      const result = await runChecks();
+      setCheckMessage(`Refreshed ${result.checked} domain${result.checked === 1 ? '' : 's'} — ${result.up} up, ${result.down} down`);
       await load();
+
+      if (domains.length > 0) {
+        void runBulkDomainLookups(domains, {
+          onSuccess: (dom, intel) => handleIntelUpdated(dom.id, intel),
+          onError: () => {},
+        }).catch(() => {});
+        void Promise.allSettled(domains.map((dom) => scanCves(dom.id)));
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Check failed');
     } finally {
       scanInFlightRef.current = false;
       setChecking(false);
+    }
+  };
+
+  const handleBulkCaptureScreenshots = async () => {
+    if (!isAuthenticated || bulkShotProgress || domains.length === 0) return;
+    const pool = checkedIds.size > 0
+      ? domains.filter((d) => checkedIds.has(d.id))
+      : domains;
+    if (pool.length === 0) return;
+    // Never waste SS API quota on domains that already have a stored screenshot
+    const targets = pool.filter(
+      (d) => !d.latest_screenshot_path && !d.recovery_screenshot_path && !d.outage_screenshot_path
+    );
+    const skipped = pool.length - targets.length;
+    if (targets.length === 0) {
+      setCheckMessage(`Skipped ${skipped} domain${skipped === 1 ? '' : 's'} — screenshots already exist.`);
+      setSsSummaryPopup({ ok: 0, failed: 0, total: skipped });
+      return;
+    }
+    setBulkShotProgress({ done: 0, total: targets.length });
+    setError(null);
+    setCheckMessage(null);
+    let ok = 0;
+    let failed = 0;
+    try {
+      for (let i = 0; i < targets.length; i += 1) {
+        const d = targets[i];
+        try {
+          await captureSitePreviewScreenshot(d.id, d.url);
+          ok += 1;
+        } catch {
+          failed += 1;
+        }
+        setBulkShotProgress({ done: i + 1, total: targets.length });
+      }
+      setCheckMessage(
+        `Bulk screenshots complete: ${ok} captured${failed > 0 ? `, ${failed} failed` : ''}${skipped > 0 ? `, ${skipped} skipped (already saved)` : ''}`
+      );
+      setSsSummaryPopup({ ok, failed, total: targets.length });
+      await load();
+    } finally {
+      setBulkShotProgress(null);
     }
   };
 
@@ -2149,20 +2211,48 @@ function writeCachedGuestDomains(domains: Domain[]): void {
                     {formatTimestamp(lastCheckedLabel, timeZone)} {timeZone.id}
                   </span>
                 </div>
-                <button
-                  onClick={handleRunChecks}
-                  disabled={checking || domains.length === 0}
-                  className="flex items-center gap-1.5 rounded-lg border dark:border-slate-700 dark:bg-slate-800/50 dark:text-slate-200 dark:hover:bg-slate-800 border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100 px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {checking ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-                  {checking ? 'Checking...' : 'Refresh All Domains'}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {isAuthenticated && domains.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleBulkCaptureScreenshots}
+                      disabled={Boolean(bulkShotProgress) || checking}
+                      className="flex items-center gap-1.5 rounded-lg border dark:border-slate-700 dark:bg-slate-800/50 dark:text-slate-200 dark:hover:bg-slate-800 border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100 px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {bulkShotProgress ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="h-3.5 w-3.5" />
+                      )}
+                      {bulkShotProgress
+                        ? `Capturing SS ${bulkShotProgress.done}/${bulkShotProgress.total}...`
+                        : checkedIds.size > 0
+                        ? `Load SS (${checkedIds.size})`
+                        : 'Load All SS'}
+                    </button>
+                  )}
+                  <button
+                    onClick={handleRunChecks}
+                    disabled={checking || Boolean(bulkShotProgress) || domains.length === 0}
+                    className="flex items-center gap-1.5 rounded-lg border dark:border-slate-700 dark:bg-slate-800/50 dark:text-slate-200 dark:hover:bg-slate-800 border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100 px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {checking ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+                    {checking ? 'Checking...' : 'Refresh All Domains'}
+                  </button>
+                </div>
               </div>
             )}
 
             {/* Stats */}
             <div className="mb-6">
-              <StatsOverview total={domains.length} up={up} down={down} unknown={unknown} />
+              <StatsOverview
+                total={domains.length}
+                up={up}
+                down={down}
+                unknown={unknown}
+                monitoring={domains.filter((d) => d.enabled).length}
+                paused={domains.filter((d) => !d.enabled).length}
+              />
             </div>
 
             {/* Selection toolbar */}
@@ -2207,6 +2297,26 @@ function writeCachedGuestDomains(domains: Domain[]): void {
                 >
                   Pause Monitoring
                 </button>
+                {isAuthenticated && (
+                  <button
+                    type="button"
+                    onClick={() => void handleBulkCaptureScreenshots()}
+                    disabled={Boolean(bulkShotProgress) || checkedIds.size === 0}
+                    title="Capture live screenshot for all selected domains"
+                    className="flex items-center gap-1.5 rounded-lg border border-primary-500/40 bg-primary-500/10 px-3 py-1.5 text-xs font-semibold text-primary-600 transition-colors hover:bg-primary-500/20 disabled:cursor-not-allowed disabled:opacity-45 dark:text-primary-300"
+                  >
+                    {bulkShotProgress ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    )}
+                    {bulkShotProgress
+                      ? `Capturing ${bulkShotProgress.done}/${bulkShotProgress.total}`
+                      : checkedIds.size > 0
+                      ? `Capture SS (${checkedIds.size})`
+                      : 'Capture SS'}
+                  </button>
+                )}
                 <button
                   onClick={handleBulkRefresh}
                   disabled={bulkRefreshing || checkedIds.size === 0 || checking}
@@ -2614,6 +2724,34 @@ function writeCachedGuestDomains(domains: Domain[]): void {
               </button>
             </div>
           </div>
+        </div>
+      )}
+      {ssSummaryPopup && (
+        <div
+          role="status"
+          className="fixed bottom-6 right-6 z-50 flex items-center gap-3 rounded-2xl border border-slate-700 bg-slate-900/95 px-4 py-3 shadow-2xl backdrop-blur-md"
+        >
+          <div className="space-y-1">
+            <p className="text-xs font-semibold text-white">
+              Screenshot Capture Complete ({ssSummaryPopup.total})
+            </p>
+            <div className="flex items-center gap-2 text-xs font-semibold">
+              <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-emerald-400">
+                {ssSummaryPopup.ok} Succeeded
+              </span>
+              <span className="rounded-md bg-error-500/15 px-2 py-0.5 text-error-400">
+                {ssSummaryPopup.failed} Failed
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSsSummaryPopup(null)}
+            aria-label="Close screenshot summary"
+            className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-800 hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
       )}
       {selected && (

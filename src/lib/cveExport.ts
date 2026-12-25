@@ -85,75 +85,116 @@ function stripInvalidXmlChars(value: string): string {
   return out;
 }
 
-export function rowsToXlsx(rows: CveExportRow[]): ArrayBuffer {
-  // Minimal SpreadsheetML (XML) workbook — opens natively in Excel, Numbers, and Sheets
-  const esc = (s: string) => stripInvalidXmlChars(s)
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+function colIndexToLetter(index: number): string {
+  let col = '';
+  let n = index + 1;
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    col = String.fromCharCode(65 + rem) + col;
+    n = Math.floor((n - 1) / 26);
+  }
+  return col;
+}
 
-  const cell = (v: string | number | null) => {
-    if (v === null || v === '') return '<c/>';
+export function rowsToXlsx(rows: CveExportRow[]): ArrayBuffer {
+  const esc = (s: string) =>
+    stripInvalidXmlChars(s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+  const cell = (v: string | number | null, colIdx: number, rowNum: number) => {
+    const ref = `${colIndexToLetter(colIdx)}${rowNum}`;
+    if (v === null || v === undefined || v === '') return `<c r="${ref}"/>`;
     if (typeof v === 'number' && Number.isFinite(v)) {
-      return `<c><v>${v}</v></c>`;
+      return `<c r="${ref}"><v>${v}</v></c>`;
     }
     const str = String(v);
-    if (str === '') return '<c/>';
-    const inline = `<is><t xml:space="preserve">${esc(str)}</t></is>`;
-    return `<c>${inline}</c>`;
+    if (str === '') return `<c r="${ref}"/>`;
+    return `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${esc(str)}</t></is></c>`;
   };
 
   const sheetRows: string[] = [];
-  sheetRows.push(`<row>${XLSX_HEADERS.map((h) => cell(h)).join('')}</row>`);
-  for (const r of rows) {
+  sheetRows.push(
+    `<row r="1">${XLSX_HEADERS.map((h, ci) => cell(h, ci, 1)).join('')}</row>`,
+  );
+  rows.forEach((r, ri) => {
+    const rowNum = ri + 2;
+    const vals: Array<string | number | null> = [
+      r.domain,
+      r.cve_id,
+      r.severity,
+      r.cvss_score,
+      r.relevance_tier,
+      r.cisa_kev,
+      r.matched_indicator,
+      r.description,
+      r.published_date,
+      r.last_modified,
+      r.data_source,
+      r.advisory_url,
+      r.references,
+    ];
     sheetRows.push(
-      `<row>${[
-        r.domain, r.cve_id, r.severity, r.cvss_score, r.relevance_tier, r.cisa_kev, r.matched_indicator,
-        r.description, r.published_date, r.last_modified, r.data_source, r.advisory_url, r.references,
-      ].map((v) => cell(v as string | number | null)).join('')}</row>`
+      `<row r="${rowNum}">${vals.map((v, ci) => cell(v, ci, rowNum)).join('')}</row>`,
     );
-  }
+  });
 
-  const xml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
-  xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
- <Styles>
-  <Style ss:ID="hdr"><Font ss:Bold="1"/></Style>
- </Styles>
- <Worksheet ss:Name="CVE Findings">
-  <Table>
-   <Row ss:StyleID="hdr">${XLSX_HEADERS.map((h) => cell(h)).join('')}</Row>
-   ${sheetRows.slice(1).join('\n')}
-  </Table>
- </Worksheet>
-</Workbook>`;
+  const enc = new TextEncoder();
+  const sheetXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    ${sheetRows.join('\n    ')}
+  </sheetData>
+</worksheet>`;
 
-  const xmlBytes = new TextEncoder().encode(xml);
-  // Build a minimal ZIP wrapper so the file has a valid .xlsx container
   const files: Array<{ name: string; data: Uint8Array }> = [
-    { name: '[Content_Types].xml', data: new TextEncoder().encode(
-      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    {
+      name: '[Content_Types].xml',
+      data: enc.encode(
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
- <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
- <Default Extension="xml" ContentType="application/xml"/>
- <Override PartName="/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
- <Override PartName="/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-</Types>`) },
-    { name: '_rels/.rels', data: new TextEncoder().encode(
-      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+</Types>`,
+      ),
+    },
+    {
+      name: '_rels/.rels',
+      data: enc.encode(
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
- <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="workbook.xml"/>
-</Relationships>`) },
-    { name: 'workbook.xml', data: new TextEncoder().encode(
-      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
- <sheets><sheet name="CVE Findings" sheetId="1" r:id="rId1"/></sheets>
-</workbook>`) },
-    { name: '_rels/workbook.xml.rels', data: new TextEncoder().encode(
-      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>`,
+      ),
+    },
+    {
+      name: 'xl/workbook.xml',
+      data: enc.encode(
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    <sheet name="CVE Findings" sheetId="1" r:id="rId1"/>
+  </sheets>
+</workbook>`,
+      ),
+    },
+    {
+      name: 'xl/_rels/workbook.xml.rels',
+      data: enc.encode(
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
- <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="sheet1.xml"/>
-</Relationships>`) },
-    { name: 'sheet1.xml', data: xmlBytes },
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>`,
+      ),
+    },
+    {
+      name: 'xl/worksheets/sheet1.xml',
+      data: enc.encode(sheetXml),
+    },
   ];
 
   return zipFiles(files);
@@ -216,11 +257,11 @@ function zipFiles(files: Array<{ name: string; data: Uint8Array }>): ArrayBuffer
     cd.set(le32(file.data.length), 20);
     cd.set(le32(file.data.length), 24);
     cd.set(le16(nameBytes.length), 28);
-    cd.set(le32(0), 38); // offset placeholder — set below
+    cd.set(le32(0), 42); // offset placeholder — set below
     cd.set(nameBytes, 46);
     // record local header offset
     const offBytes = le32(offset);
-    cd[38] = offBytes[0]; cd[39] = offBytes[1]; cd[40] = offBytes[2]; cd[41] = offBytes[3];
+    cd[42] = offBytes[0]; cd[43] = offBytes[1]; cd[44] = offBytes[2]; cd[45] = offBytes[3];
     central.push(cd);
 
     offset += local.length + file.data.length;

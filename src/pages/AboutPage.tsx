@@ -122,6 +122,13 @@ export function AboutPage() {
                       <img
                         src={profile.photo_url}
                         alt={profile.full_name}
+                        onError={(e) => {
+                          const img = e.currentTarget;
+                          if (!img.dataset.fallbackApplied) {
+                            img.dataset.fallbackApplied = '1';
+                            img.src = '/image.png';
+                          }
+                        }}
                         className="h-28 w-28 rounded-[14px] bg-slate-900 object-cover sm:h-32 sm:w-32"
                       />
                     ) : (

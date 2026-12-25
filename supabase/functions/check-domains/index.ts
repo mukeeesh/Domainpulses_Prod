@@ -1338,24 +1338,8 @@ Deno.serve(async (req: Request) => {
             },
           });
 
-          if (!domain.latest_screenshot_path && domain.user_id) {
-            try {
-              const initShot = await captureIncidentScreenshot(adminClient, {
-                domainUrl: domain.url,
-                domainName: domain.name,
-                ownerId: domain.user_id,
-                incidentRef: `INIT-${domain.id.slice(0, 6).toUpperCase()}`,
-                targetHttpStatus: result.status_code,
-              });
-              await adminClient.from("domains").update({
-                latest_screenshot_path: initShot.path,
-                latest_screenshot_at: initShot.completedAt,
-                latest_screenshot_status: initShot.status,
-                latest_screenshot_event: "initial",
-                latest_screenshot_error: initShot.error,
-              }).eq("id", domain.id);
-            } catch { /* non-blocking baseline screenshot */ }
-          }
+          // DP-036: Do not auto-capture baseline screenshots on initial/routine checks.
+          // Automatic screenshots are captured exclusively on confirmed outage/recovery incidents.
         } else if (isTransportRecovery) {
           const outageStartedIso = openInc?.detected_at ?? domain.downtime_started_at ?? nowIso;
           const startedAtMs = new Date(outageStartedIso).getTime();
@@ -2041,39 +2025,8 @@ Deno.serve(async (req: Request) => {
       }
 
       return result;
-      // Capture a baseline/refresh screenshot for explicit single-domain checks
-      // whenever the domain does not yet have a screenshot stored.
-      if (
-        typeof reqBody.domain_id === "string" &&
-        reqBody.domain_id.trim() &&
-        !domain.latest_screenshot_path &&
-        domain.user_id &&
-        result.transport_availability === "REACHABLE"
-      ) {
-        try {
-          const refreshShot = await captureIncidentScreenshot(adminClient, {
-            domainUrl: domain.url,
-            domainName: domain.name,
-            ownerId: domain.user_id,
-            incidentRef: `SNAP-${domain.id.slice(0, 6).toUpperCase()}`,
-            targetHttpStatus: result.status_code,
-          });
-          if (refreshShot.path) {
-            await adminClient.from("domains").update({
-              latest_screenshot_path: refreshShot.path,
-              latest_screenshot_at: refreshShot.completedAt,
-              latest_screenshot_status: refreshShot.status,
-              latest_screenshot_event: "initial",
-              latest_screenshot_error: refreshShot.error,
-            }).eq("id", domain.id);
-          } else if (refreshShot.error) {
-            await adminClient.from("domains").update({
-              latest_screenshot_status: refreshShot.status,
-              latest_screenshot_error: refreshShot.error,
-            }).eq("id", domain.id);
-          }
-        } catch { /* non-blocking snapshot capture */ }
-      }
+      // DP-036: Automatic baseline/refresh screenshots removed. Only confirmed outage/recovery
+      // incidents trigger automatic captures; users request fresh captures via the card button.
     });
 
     await Promise.all(checkPromises);

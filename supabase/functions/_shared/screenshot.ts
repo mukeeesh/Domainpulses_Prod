@@ -340,7 +340,7 @@ export function resolveScreenshotEnvConfig(): ScreenshotEnvConfig {
   const playwrightSecret = Deno.env.get("PLAYWRIGHT_API_KEY")?.trim() || Deno.env.get("SCREENSHOT_API_KEY")?.trim() || "";
 
   const directS1Key = Deno.env.get("SCREENSHOTONE_ACCESS_KEY")?.trim() ?? "";
-  const s1SecretKey = Deno.env.get("SCREENSHOTONE_SECRET_KEY")?.trim() ?? "";
+  const s1SecretKey = Deno.env.get("SCREENSHOTONE_SECRET_KEY")?.trim() || Deno.env.get("SCREENSHOT_API_KEY")?.trim() || "";
   const screenshotOneAccessKey = directS1Key || (isScreenshotOneProxy ? playwrightSecret : "");
 
   return {

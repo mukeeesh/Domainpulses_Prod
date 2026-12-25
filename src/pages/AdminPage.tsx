@@ -997,9 +997,14 @@ function AdminStatCard({
         ? 'border-warning-500/60 bg-warning-500/10 ring-2 ring-warning-500/20 dark:border-warning-400/60 dark:bg-warning-500/10'
         : 'border-primary-500/60 bg-primary-500/10 ring-2 ring-primary-500/20 dark:border-primary-400/60 dark:bg-primary-500/10';
 
+  const inactiveStyle =
+    tone === 'accent'
+      ? 'border-accent-500/40 bg-accent-500/10 hover:border-accent-500/60 hover:bg-accent-500/15 dark:border-accent-500/40 dark:bg-accent-500/10 dark:hover:border-accent-400/60'
+      : 'dark:border-slate-800 dark:bg-slate-900/60 border-slate-200 bg-white hover:border-slate-300 dark:hover:border-slate-700';
+
   const baseClass = `w-full rounded-2xl border p-4 text-left transition-all ${active
     ? activeStyle
-    : 'dark:border-slate-800 dark:bg-slate-900/60 border-slate-200 bg-white hover:border-slate-300 dark:hover:border-slate-700'
+    : inactiveStyle
     }`;
 
   if (onClick) {
@@ -1010,7 +1015,13 @@ function AdminStatCard({
         aria-pressed={active}
         className={`${baseClass} cursor-pointer hover:-translate-y-0.5`}
       >
-        <div className="flex items-center justify-between text-xs font-semibold dark:text-slate-400 text-slate-500">
+        <div
+          className={`flex items-center justify-between text-xs font-semibold ${
+            tone === 'accent'
+              ? 'text-accent-700 dark:text-accent-400'
+              : 'dark:text-slate-400 text-slate-500'
+          }`}
+        >
           <span>{label}</span>
           {icon}
         </div>

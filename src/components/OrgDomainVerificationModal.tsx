@@ -140,11 +140,35 @@ export function OrgDomainVerificationModal({
             </div>
             <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
               <p className="text-[11px] font-medium text-slate-400">Organization Domain</p>
-              <p className={`mt-1 flex items-center gap-1.5 text-xs font-semibold ${orgVerified ? 'text-accent-400' : 'text-amber-400'}`}>
-                <ShieldCheck className="h-3.5 w-3.5" />
-                {orgVerified ? `Verified (${orgDomain})` : orgDomain ? `Pending (${orgDomain})` : 'Unverified'}
-              </p>
-              <p className="mt-0.5 text-[11px] text-slate-500">Requires DNS TXT record</p>
+              {(() => {
+                const emailDom = (userEmail ?? '').split('@')[1]?.toLowerCase() ?? '';
+                const isFreePublic = new Set([
+                  'gmail.com', 'googlemail.com', 'yahoo.com', 'yahoo.in', 'outlook.com',
+                  'hotmail.com', 'live.com', 'msn.com', 'icloud.com', 'me.com',
+                  'proton.me', 'protonmail.com', 'aol.com', 'mail.com', 'gmx.com',
+                  'yandex.com', 'zoho.com', 'rediffmail.com',
+                ]).has(emailDom);
+                const emailOrgVerified = Boolean(emailVerified && emailDom && !isFreePublic);
+                const showVerified = orgVerified || emailOrgVerified;
+                const displayDomain = orgDomain || (emailOrgVerified ? emailDom : '');
+                return (
+                  <>
+                    <p className={`mt-1 flex items-center gap-1.5 text-xs font-semibold ${showVerified ? 'text-accent-400' : 'text-amber-400'}`}>
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      {showVerified
+                        ? `Org Verified${displayDomain ? ` (${displayDomain})` : ''}`
+                        : orgDomain
+                        ? `Pending (${orgDomain})`
+                        : 'Unverified'}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-slate-500">
+                      {showVerified && !orgVerified
+                        ? 'Verified via organization email'
+                        : 'Requires DNS TXT record'}
+                    </p>
+                  </>
+                );
+              })()}
             </div>
           </div>
 

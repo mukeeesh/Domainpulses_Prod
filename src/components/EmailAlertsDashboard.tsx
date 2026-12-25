@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { supabase } from '@/lib/supabase';
 import {
   Bell, Search, Loader2, AlertCircle, CheckCircle2, XCircle, Camera,
   Clock, ShieldAlert, Globe, ExternalLink, Download, RefreshCw, X, Activity, Mail,
@@ -360,21 +361,20 @@ export function EmailAlertsDashboard({
   }, [loadAll]);
 
   const handleSaveConfig = async () => {
-    const trimmed = recipientDraft.trim();
-    if (trimmed && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
-      setConfigAck({ ok: false, text: 'Enter a valid notification recipient email address.' });
-      return;
-    }
+    const lockedEmail = accountEmail?.trim() || null;
     setConfigSaving(true);
     setConfigAck(null);
     try {
-      await saveAlertSettings({ alertEmail: trimmed || null, enabled: alertsEnabled });
-      setSavedAlertEmail(trimmed || null);
+      await saveAlertSettings({ alertEmail: lockedEmail, enabled: alertsEnabled });
+      setSavedAlertEmail(lockedEmail);
+      setRecipientDraft(lockedEmail ?? '');
       await refreshProfile();
       setConfigAck({
         ok: true,
         text: alertsEnabled
-          ? `Notification settings saved (${trimmed || accountEmail || 'account email'}).`
+          ? lockedEmail
+            ? `Alert settings saved. Notifications are locked to ${lockedEmail}.`
+            : 'Alert settings saved.'
           : 'Email notifications disabled for your account.',
       });
     } catch (err) {
@@ -531,11 +531,152 @@ export function EmailAlertsDashboard({
     });
   }, [incidents, incidentFilter, category, dateFilter, customFrom, customTo, searchLower]);
 
+  const [selectedIncidentIds, setSelectedIncidentIds] = useState<Set<string>>(() => new Set());
+
+  const toggleIncidentSelection = (id: string) => {
+    setSelectedIncidentIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const allFilteredIncidentsSelected =
+    filteredIncidents.length > 0 && filteredIncidents.every((inc) => selectedIncidentIds.has(inc.id));
+
+  const toggleSelectAllIncidents = () => {
+    if (allFilteredIncidentsSelected) {
+      setSelectedIncidentIds(new Set());
+    } else {
+      setSelectedIncidentIds(new Set(filteredIncidents.map((inc) => inc.id)));
+    }
+  };
+
+  const [deletingIncidents, setDeletingIncidents] = useState(false);
+
+  const [retryingAllFailed, setRetryingAllFailed] = useState(false);
+
+  const failedAlertsList = useMemo(
+    () =>
+      alerts.filter((a) => {
+        const st = getEffectiveDeliveryStatus(a);
+        return st === 'failed' || st === 'not_configured' || st === 'bounced';
+      }),
+    [alerts],
+  );
+
+  const handleRetryAllFailedEmails = async () => {
+    if (failedAlertsList.length === 0 || retryingAllFailed) return;
+    setRetryingAllFailed(true);
+    let ok = 0;
+    let failed = 0;
+    try {
+      for (const a of failedAlertsList) {
+        try {
+          await retryEmailAlert(a.id, 'retry');
+          ok += 1;
+        } catch {
+          failed += 1;
+        }
+      }
+      setConfigAck({
+        ok: failed === 0,
+        text: `Retried ${failedAlertsList.length} failed email${failedAlertsList.length === 1 ? '' : 's'}: ${ok} sent${failed > 0 ? `, ${failed} failed` : ''}.`,
+      });
+      await loadAll();
+    } finally {
+      setRetryingAllFailed(false);
+    }
+  };
+
+  const handleDeleteSelectedIncidents = async () => {
+    if (selectedIncidentIds.size === 0 || deletingIncidents) return;
+    const ids = Array.from(selectedIncidentIds);
+    const domainNames = Array.from(
+      new Set(
+        incidents
+          .filter((inc) => selectedIncidentIds.has(inc.id))
+          .map((inc) => inc.domain_name)
+          .filter(Boolean),
+      ),
+    );
+    const ok = window.confirm(
+      `Delete ${ids.length} selected incident${ids.length === 1 ? '' : 's'} (${domainNames.slice(0, 3).join(', ')}${domainNames.length > 3 ? ` +${domainNames.length - 3} more` : ''}) and their event logs?`,
+    );
+    if (!ok) return;
+    setDeletingIncidents(true);
+    try {
+      await supabase.from('incident_events').delete().in('incident_id', ids);
+      const { error: delErr } = await supabase.from('monitoring_incidents').delete().in('id', ids);
+      if (delErr) throw delErr;
+      setSelectedIncidentIds(new Set());
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete selected incident logs.');
+    } finally {
+      setDeletingIncidents(false);
+    }
+  };
+
+  const handleExportIncidentsCsv = () => {
+    const targets =
+      selectedIncidentIds.size > 0
+        ? filteredIncidents.filter((inc) => selectedIncidentIds.has(inc.id))
+        : filteredIncidents;
+    if (targets.length === 0) return;
+    const esc = (v: string) => (/[",\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+    const header = ['Incident Ref', 'Domain', 'Status', 'Prev State', 'New State', 'Failure Reason', 'Started', 'Resolved'];
+    const lines = [header.join(',')];
+    for (const inc of targets) {
+      lines.push(
+        [
+          inc.incident_ref,
+          inc.domain_name,
+          inc.status,
+          inc.previous_state ?? '',
+          inc.new_state ?? '',
+          inc.failure_reason ?? '',
+          inc.detected_at ?? '',
+          inc.recovered_at ?? '',
+        ]
+          .map((x) => esc(String(x)))
+          .join(','),
+      );
+    }
+    const blob = new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `incidents-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const CURATED_EVENT_TYPES = useMemo(
+    () =>
+      new Set([
+        'downtime_confirmed',
+        'recovered',
+        'domain_added',
+        'domain_removed',
+        'screenshot_captured',
+        'screenshot_failed',
+        'email_dispatched',
+        'recovery_email_dispatched',
+        'email_failed',
+      ]),
+    [],
+  );
+
   const filteredEvents = useMemo(() => {
     return events.filter((ev) => {
+      if (!CURATED_EVENT_TYPES.has(ev.event_type)) return false;
       if (!matchesDateFilter(ev.created_at, dateFilter, customFrom, customTo)) return false;
-      if (category === 'additions' && !['domain_added', 'domain_duplicate', 'domain_removed'].includes(ev.event_type)) return false;
-      if (category === 'downtime' && !['downtime_confirmed', 'check_failed', 'retry_failed', 'repeated_failure', 'screenshot_initiated', 'screenshot_captured', 'screenshot_failed', 'email_queued', 'email_dispatched', 'email_skipped_disabled'].includes(ev.event_type)) return false;
+      if (category === 'additions' && !['domain_added', 'domain_removed'].includes(ev.event_type)) return false;
+      if (category === 'downtime' && !['downtime_confirmed', 'screenshot_captured', 'screenshot_failed', 'email_dispatched', 'email_failed'].includes(ev.event_type)) return false;
       if (category === 'recovery' && !['recovered', 'recovery_email_dispatched'].includes(ev.event_type)) return false;
       if (searchLower) {
         const hay = `${ev.domain_name} ${ev.incident_ref ?? ''} ${ev.title} ${ev.event_type}`.toLowerCase();
@@ -543,7 +684,7 @@ export function EmailAlertsDashboard({
       }
       return true;
     });
-  }, [events, category, dateFilter, customFrom, customTo, searchLower]);
+  }, [events, CURATED_EVENT_TYPES, category, dateFilter, customFrom, customTo, searchLower]);
 
   const openIncidentByRef = (ref?: string | null, id?: string | null) => {
     const match = incidents.find((i) => (id && i.id === id) || (ref && i.incident_ref === ref));
@@ -554,7 +695,7 @@ export function EmailAlertsDashboard({
     rows.length === 0 ? (
       <EmptyBox text="No notifications match your current filters." />
     ) : (
-      <div className="overflow-x-auto rounded-2xl border dark:border-slate-800 border-slate-200">
+      <div className="overflow-x-auto overflow-y-auto max-h-[420px] rounded-2xl border dark:border-slate-800 border-slate-200 [scrollbar-width:thin] [scrollbar-color:#334155_transparent] dark:[color-scheme:dark]">
         <table className="w-full text-left text-sm">
           <thead className="dark:bg-slate-900 bg-slate-50 text-xs font-semibold uppercase tracking-wide dark:text-slate-400 text-slate-500">
             <tr>
@@ -671,10 +812,19 @@ export function EmailAlertsDashboard({
     rows.length === 0 ? (
       <EmptyBox text="No monitoring incidents recorded for the selected filters." />
     ) : (
-      <div className="max-h-[60vh] overflow-x-auto overflow-y-auto rounded-2xl border dark:border-slate-800 border-slate-200">
+      <div className="max-h-[420px] overflow-x-auto overflow-y-auto rounded-2xl border dark:border-slate-800 border-slate-200 [scrollbar-width:thin] [scrollbar-color:#334155_transparent] dark:[color-scheme:dark]">
         <table className="w-full text-left text-xs">
           <thead className="sticky top-0 z-10 dark:bg-slate-900 bg-slate-50 text-[11px] font-semibold uppercase tracking-wide dark:text-slate-400 text-slate-500">
             <tr>
+              <th className="px-3 py-2.5 w-8">
+                <input
+                  type="checkbox"
+                  checked={allFilteredIncidentsSelected}
+                  onChange={toggleSelectAllIncidents}
+                  aria-label="Select all incidents"
+                  className="h-3.5 w-3.5 rounded border-slate-600 accent-primary-500 cursor-pointer"
+                />
+              </th>
               <th className="px-3 py-2.5">Domain &amp; Ref</th>
               <th className="px-3 py-2.5">Transition</th>
               <th className="px-3 py-2.5">Prev HTTP</th>
@@ -702,7 +852,19 @@ export function EmailAlertsDashboard({
               const trInfo = formatTransitionDisplay(inc);
               const failureInfo = formatFailureReasonDisplay(inc);
               return (
-                <tr key={inc.id} className="dark:bg-slate-900/50 bg-white">
+                <tr
+                  key={inc.id}
+                  className={selectedIncidentIds.has(inc.id) ? 'bg-primary-500/10' : 'dark:bg-slate-900/50 bg-white'}
+                >
+                  <td className="px-3 py-3">
+                    <input
+                      type="checkbox"
+                      checked={selectedIncidentIds.has(inc.id)}
+                      onChange={() => toggleIncidentSelection(inc.id)}
+                      aria-label={`Select incident ${inc.incident_ref}`}
+                      className="h-3.5 w-3.5 rounded border-slate-600 accent-primary-500 cursor-pointer"
+                    />
+                  </td>
                   <td className="px-4 py-3 text-xs">
                     <div className="font-semibold dark:text-white text-slate-900">{inc.domain_name}</div>
                     <div className="flex items-center gap-1.5">
@@ -812,10 +974,24 @@ export function EmailAlertsDashboard({
           const recShotUrl = inc.recovery_screenshot_path ? signedUrls[inc.recovery_screenshot_path] : null;
           const displayUrl = liveShotUrl || histShotUrl;
           return (
-            <div key={inc.id} className="rounded-2xl border dark:border-slate-800 dark:bg-slate-900/60 border-slate-200 bg-white p-4 space-y-3">
+            <div
+              key={inc.id}
+              className={`rounded-2xl border p-4 space-y-3 transition-colors ${
+                selectedIncidentIds.has(inc.id)
+                  ? 'border-primary-500/60 bg-primary-500/10'
+                  : 'dark:border-slate-800 dark:bg-slate-900/60 border-slate-200 bg-white'
+              }`}
+            >
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <div className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={selectedIncidentIds.has(inc.id)}
+                      onChange={() => toggleIncidentSelection(inc.id)}
+                      aria-label={`Select screenshot evidence ${inc.incident_ref}`}
+                      className="h-3.5 w-3.5 rounded border-slate-600 accent-primary-500 cursor-pointer"
+                    />
                     <button
                       type="button"
                       onClick={(e) => {
@@ -963,7 +1139,7 @@ export function EmailAlertsDashboard({
   const renderEventsSection = (rows: IncidentEvent[]) => (
     <div className="space-y-4">
       {transitions.length > 0 && (
-        <div className="overflow-x-auto rounded-2xl border dark:border-slate-800 border-slate-200">
+        <div className="overflow-x-auto overflow-y-auto max-h-[420px] rounded-2xl border dark:border-slate-800 border-slate-200 [scrollbar-width:thin] [scrollbar-color:#334155_transparent] dark:[color-scheme:dark]">
           <div className="border-b dark:border-slate-800 dark:bg-slate-900 border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-semibold uppercase tracking-wide dark:text-slate-400 text-slate-500">
             Status Transitions ({transitions.length})
           </div>
@@ -1066,15 +1242,30 @@ export function EmailAlertsDashboard({
               : 'Configure monitoring email notifications, inspect active downtime incidents, verify provider delivery, and review screenshot evidence.'}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void loadAll()}
-          disabled={loading}
-          className="flex items-center gap-1.5 rounded-lg border dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-          Refresh
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {failedAlertsList.length > 0 && (
+            <button
+              type="button"
+              onClick={() => void handleRetryAllFailedEmails()}
+              disabled={retryingAllFailed || loading}
+              className="flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-300 transition-colors hover:bg-amber-500/20 disabled:opacity-50"
+            >
+              <RotateCw className={`h-3.5 w-3.5 ${retryingAllFailed ? 'animate-spin' : ''}`} />
+              {retryingAllFailed
+                ? `Retrying (${failedAlertsList.length})...`
+                : `Retry Failed Emails (${failedAlertsList.length})`}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void loadAll()}
+            disabled={loading}
+            className="flex items-center gap-1.5 rounded-lg border dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
+        </div>
       </div>
 
       {/* Provider, Sender, Recipient & Delivery Lifecycle Summary Cards */}
@@ -1241,13 +1432,16 @@ export function EmailAlertsDashboard({
             <input
               id="alertRecipientInput"
               type="email"
-              value={recipientDraft}
-              onChange={(e) => setRecipientDraft(e.target.value)}
-              placeholder={accountEmail ?? 'alerts@company.com'}
-              aria-invalid={recipientInvalid}
-              aria-describedby={recipientInvalid ? 'alertRecipientError' : 'alertRecipientState'}
-              className={`w-full rounded-xl border dark:bg-slate-950 dark:text-white bg-slate-50 px-3 py-2 text-sm outline-none ${recipientInvalid ? 'border-error-500 focus:border-error-500' : 'dark:border-slate-700 border-slate-300 focus:border-primary-500'}`}
+              value={accountEmail ?? ''}
+              readOnly
+              disabled
+              placeholder={accountEmail ?? 'Verified account email'}
+              aria-describedby="alertRecipientState"
+              className="w-full cursor-not-allowed rounded-xl border border-slate-300 bg-slate-100 px-3 py-2 text-sm text-slate-500 outline-none dark:border-slate-700 dark:bg-slate-900/70 dark:text-slate-300"
             />
+            <p id="alertRecipientState" className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              Alerts are locked to your verified account email only. Other recipient emails are disabled.
+            </p>
             <p id={recipientInvalid ? 'alertRecipientError' : 'alertRecipientState'} className={`mt-1 text-[11px] ${recipientInvalid ? 'text-error-500' : recipientDirty ? 'text-amber-400' : 'dark:text-slate-500 text-slate-400'}`}>
               {recipientInvalid ? 'Enter a valid email address (for example, name@company.com).' : recipientDirty ? 'Unsaved recipient changes' : 'Recipient settings saved'}
             </p>
@@ -1431,27 +1625,127 @@ export function EmailAlertsDashboard({
         <div className="space-y-8">
           {(sectionTab === 'overview' || sectionTab === 'incidents') && (
             <section className="space-y-3">
-              <h2 className="text-sm font-semibold dark:text-slate-200 text-slate-800">
-                Current &amp; Recent Incidents ({filteredIncidents.length})
-              </h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold dark:text-slate-200 text-slate-800">
+                  Current &amp; Recent Incidents ({filteredIncidents.length})
+                </h2>
+                {filteredIncidents.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={toggleSelectAllIncidents}
+                      className="rounded-lg border border-slate-700 bg-slate-900/70 px-2.5 py-1 text-xs font-medium text-slate-300 transition-colors hover:bg-slate-800"
+                    >
+                      {allFilteredIncidentsSelected
+                        ? `Clear (${selectedIncidentIds.size})`
+                        : selectedIncidentIds.size > 0
+                        ? `Select All (${selectedIncidentIds.size} selected)`
+                        : 'Select All'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleExportIncidentsCsv}
+                      className="rounded-lg border border-slate-700 bg-slate-900/70 px-2.5 py-1 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800"
+                    >
+                      {selectedIncidentIds.size > 0 ? `Export CSV (${selectedIncidentIds.size})` : 'Export CSV'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void loadAll()}
+                      disabled={loading}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900/70 px-2.5 py-1 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
+                      Refresh
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteSelectedIncidents()}
+                      disabled={selectedIncidentIds.size === 0 || deletingIncidents}
+                      className="rounded-lg border border-error-500/40 bg-error-500/10 px-2.5 py-1 text-xs font-semibold text-error-400 transition-colors hover:bg-error-500/20 disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      {deletingIncidents
+                        ? 'Deleting...'
+                        : selectedIncidentIds.size > 0
+                        ? `Delete Logs (${selectedIncidentIds.size})`
+                        : 'Delete Logs'}
+                    </button>
+                  </div>
+                )}
+              </div>
               {renderIncidentsSection(sectionTab === 'overview' ? filteredIncidents.slice(0, 8) : filteredIncidents)}
             </section>
           )}
 
           {(sectionTab === 'overview' || sectionTab === 'screenshots') && (
             <section className="space-y-3">
-              <h2 className="text-sm font-semibold dark:text-slate-200 text-slate-800">
-                Screenshot Evidence ({filteredIncidents.length})
-              </h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold dark:text-slate-200 text-slate-800">
+                  Screenshot Evidence ({filteredIncidents.length})
+                </h2>
+                <div className="flex items-center gap-2">
+                  {filteredIncidents.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={toggleSelectAllIncidents}
+                      className="rounded-lg border border-slate-700 bg-slate-900/70 px-2.5 py-1 text-xs font-medium text-slate-300 transition-colors hover:bg-slate-800"
+                    >
+                      {allFilteredIncidentsSelected
+                        ? `Clear (${selectedIncidentIds.size})`
+                        : selectedIncidentIds.size > 0
+                        ? `Select All (${selectedIncidentIds.size} selected)`
+                        : 'Select All'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void loadAll()}
+                    disabled={loading}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900/70 px-2.5 py-1 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
+                    Refresh
+                  </button>
+                </div>
+              </div>
               {renderScreenshotsSection(sectionTab === 'overview' ? filteredIncidents.slice(0, 6) : filteredIncidents)}
             </section>
           )}
 
           {(sectionTab === 'overview' || sectionTab === 'notifications') && (
             <section className="space-y-3">
-              <h2 className="text-sm font-semibold dark:text-slate-200 text-slate-800">
-                Email Notification History ({filteredAlerts.length})
-              </h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold dark:text-slate-200 text-slate-800">
+                  Email Notification History ({filteredAlerts.length})
+                </h2>
+                {(() => {
+                  const failedAlerts = filteredAlerts.filter((a) => {
+                    const st = getEffectiveDeliveryStatus(a);
+                    return st === 'failed' || st === 'not_configured' || st === 'bounced';
+                  });
+                  if (failedAlerts.length === 0) return null;
+                  return (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!window.confirm(`Delete ${failedAlerts.length} failed notification log${failedAlerts.length === 1 ? '' : 's'}?`)) return;
+                        const { error: delErr } = await supabase
+                          .from('email_alerts')
+                          .delete()
+                          .in('id', failedAlerts.map((a) => a.id));
+                        if (delErr) {
+                          setError(delErr.message);
+                        } else {
+                          await loadAll();
+                        }
+                      }}
+                      className="rounded-lg border border-error-500/40 bg-error-500/10 px-2.5 py-1 text-xs font-semibold text-error-400 transition-colors hover:bg-error-500/20"
+                    >
+                      Clear Failed ({failedAlerts.length})
+                    </button>
+                  );
+                })()}
+              </div>
               {renderNotificationsTable(sectionTab === 'overview' ? filteredAlerts.slice(0, 20) : filteredAlerts)}
             </section>
           )}
