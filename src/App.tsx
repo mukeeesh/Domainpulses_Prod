@@ -1142,9 +1142,10 @@ function writeCachedGuestDomains(domains: Domain[]): void {
       for (let i = 0; i < targets.length; i += 1) {
         const d = targets[i];
         try {
-          await captureSitePreviewScreenshot(d.id, d.url);
+          await captureSitePreviewScreenshot(d);
           ok += 1;
-        } catch {
+        } catch (err) {
+          console.error(`[bulk-ss] failed for ${d.name}:`, err);
           failed += 1;
         }
         setBulkShotProgress({ done: i + 1, total: targets.length });
